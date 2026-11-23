@@ -1,0 +1,106 @@
+# Tank Tactics
+
+A playable asynchronous Tank Tactics prototype: a Go authoritative server and an embedded, dependency-free browser interface. The implementation lives here; the source rules and transcript remain in the parent workspace.
+
+## Requirements and running
+
+- Go 1.25 or newer.
+- Linux (the server uses an OS advisory file lock to prevent concurrent writers).
+- A modern browser. Remote play requires HTTPS; localhost works for development.
+
+From this directory, run `go run .` or use the **Tank Tactics: Run** VS Code task. Open http://localhost:8080 in your browser. No npm install or frontend build is needed. `go build .` produces the self-contained server binary with its frontend embedded.
+
+Run the **Tank Tactics: Test** task or `go test -race ./...` to test the rules, API privacy, authentication, retries, storage failure, and encryption. `go vet ./...` runs additional static checks.
+
+The host starts a lobby and shares its match code. Friends join from their own browsers/devices; for local testing, use separate browser profiles. Each browser cookie identifies one commander. Save the recovery token displayed when creating or joining: it is a bearer credential that restores that player's access. Do not share it. Logout does not resign or stop income. Tokens are only stored as hashes on the server, and the page does not persist them in local storage. Recovery tokens remain valid until the player leaves the lobby or the data is deleted; losing both the cookie and token means losing access. There is no admin impersonation or token-retrieval endpoint.
+
+Once at least two players join, the host can start the match. Select an empty adjacent cell to move, or select another tank to shoot or transfer. The browser highlights your Manhattan range and polls every three seconds. AP transfers use shooting range, not just adjacency. Range upgrades cost 2 AP.
+
+## Rules and implementation
+
+[The rules](../RULES.md) are the gameplay specification:
+
+- 2–32 tanks, randomized distinct positions, three health, range two, one initial AP.
+- Fixed 24-hour boundaries from match start. At each active boundary every living tank gets 1 AP, including offline players.
+- Orthogonal movement and Manhattan shooting/transfer distance.
+- Unlimited saved AP, represented as arbitrary-precision integers and serialized as decimal strings.
+- Nonlethal attacker identity is omitted from the target's notifications. Only a lethal shot identifies the final attacker publicly.
+- Health is public and shown on the board and player list. Range, transfers, and AP balances remain private, including from the host.
+- Host start/pause/resume/cancel controls; lobby leaving transfers hosting to the next joined player if needed.
+- Paused boundaries grant no AP and preserve the open ballot and its votes. Resuming neither shifts the schedule nor makes up missed grants. Recovery after a service outage processes elapsed boundaries according to match status.
+- Eliminated players join the jury when the next ballot opens. Eligible jurors see one another’s current selections and can change or withdraw their own. At ballot close, each living tank with at least three votes gets 1 private bonus AP. Living players and spectators cannot see the ballot. Terminal matches never reveal secrets.
+
+Each action is ordered under one server mutex, validated against current state, persisted, and only then published in memory. Each gameplay request has an idempotency identifier. Successful **and failed** receipts survive restarts; retrying returns the original result even after elimination. A different payload cannot reuse an identifier. The browser offers an explicit same-request retry after uncertain network failures; a reload loses the browser's pending order, so resolve uncertain orders before reloading.
+
+The full history and filtered player notifications are persisted together. Polling supplies authoritative snapshots, so missing a live update does not lose an event. Public and private event IDs are separate; private actions do not increment the public event counter.
+
+## Configuration
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `-listen` | `127.0.0.1:8080` | HTTP bind address |
+| `-data` | `data` | Private directory for snapshot and process lock |
+| `-key-file` | data directory's master key | Local key-provider file |
+| `-secure-cookies` | false | Secure-only cookies and HTTPS origin checks |
+| `-debug-next-day` | false | Local testing only: lets the host advance an active match by one day immediately |
+
+With `-debug-next-day`, the host's **Skip to next day (debug)** button closes the ballot, grants daily AP and any qualifying jury bonuses, and opens the next ballot. The test match's next automatic boundary is 24 hours after the skip. The change is saved with the match. Use a disposable data directory and do not expose this mode through a reverse proxy. Restart without the flag to remove the button.
+
+For remote play, put the server behind a TLS reverse proxy and enable `-secure-cookies`. Configure the proxy to preserve the external Host header, and do not expose the backend HTTP port publicly. The backend should bind to localhost when the proxy runs on the same machine. No TLS termination is built in. HTTPS also enables the browser's random UUID and clipboard APIs.
+
+## Encryption and future Azure Key Vault support
+
+Persistence uses **envelope encryption**, implemented in [internal/securestore](internal/securestore/store.go):
+
+1. Each snapshot gets a fresh random 256-bit data-encryption key.
+2. AES-GCM encrypts the snapshot and authenticates its format version and wrapping-key identity.
+3. A `KeyWrapper` provider wraps the data key.
+4. The encrypted snapshot stores the wrapped key, provider key ID, nonce, and ciphertext.
+
+The `KeyWrapper` interface has `Wrap(context.Context, []byte)` and `Unwrap(context.Context, string, []byte)` methods. The persistence layer knows nothing about key files or cloud credentials. [The local provider](internal/securestore/local.go) uses an AES-GCM master key stored in a 0600 file. The data/key parent directories must be private; the server creates its data directory with mode 0700. Key files are never served over HTTP. Snapshots use synced temporary files and atomic replacement.
+
+A future Azure provider can implement the same interface with Key Vault `wrapKey`/`unwrapKey` operations, using an appropriate supported wrapping algorithm and managed identity. Store the full **versioned** Key Vault key ID returned by wrapping; unwrap must select that version rather than blindly using the latest key. Configure this provider at startup in [main.go](main.go), not in the game engine or storage code. Azure integration is **not implemented** in this prototype.
+
+Switching providers requires a migration: load the current snapshot with its original provider, then save it using the new provider, preserving a recoverable backup. Alternatively use a routing provider that supports old and new key IDs during rotation. Do not simply replace the local key file or discard old cloud key versions.
+
+## Security boundaries
+
+**Encryption at rest does not hide secrets from the server operator.** The running server decrypts complete state in memory, and an operator controlling the process or local master key can read it. A Key Vault provider can make its master key non-exportable, but an operator who can modify authorized server code may still request decryption. This is deliberately the weaker prototype guarantee discussed before implementation.
+
+- Player and host responses use explicit public/private projections, not frontend-only field hiding.
+- Sessions are random bearer cookies, HttpOnly and SameSite=Strict; enable Secure in production.
+- Mutations require JSON and a custom request header; browser Origin is checked when supplied. No cross-origin access is enabled.
+- The frontend inserts player-controlled text with `textContent`, and the server serves a restrictive content-security policy.
+- Logs do not include action bodies, balances, identities of private attackers, cookies, or recovery tokens.
+- A match code grants public spectator access and lobby joining; treat it as an invitation, not a privileged secret.
+- Identity is self-chosen, without external accounts. This does not enforce one real person per tank.
+- Small trusted groups are the intended audience. There are no internet-scale rate limits, invitation approval, account moderation, or distributed coordination; add these before an untrusted public deployment.
+- Timing, traffic sizes, voluntary disclosure, and logical inference can reveal information. This is not traffic-analysis-resistant anonymity.
+
+## Storage, recovery, and limits
+
+The server writes one encrypted whole-database snapshot. This is intentionally simple for a small prototype, not a scalable database. Run one process per data directory; its OS lock is held for the process lifetime. Each snapshot is limited to 64 MiB; unbounded matches/history/receipts will eventually need archival and a database-backed transactional store. This is an operational storage limit, not an AP cap or daily action limit.
+
+Back up **both** the encrypted snapshot and original local master key securely. Keeping copies together offers no protection against someone stealing both. Never commit the data directory or master key. Deleting or corrupting a key makes its snapshots unreadable. Startup refuses to silently generate a new key when existing state has lost its key. Corrupt snapshots fail startup rather than creating an empty game.
+
+Older saved matches migrate automatically at startup. Existing AP, sessions, and receipts are preserved. Original match start times anchor the fixed schedule; the new rules do not pay out past boundaries retroactively. The jury opens to eligible eliminated players at the first active boundary after migration.
+
+Any persistence failure makes the server fail closed and return unavailable responses until restarted. It does not publish the candidate state. If an atomic replacement succeeded but directory syncing failed, disk may contain the new state; restart reloads disk and persisted request receipts resolve uncertain actions. Fix the storage issue before restarting, then retry the **same** request identifier and payload.
+
+## API overview
+
+All mutation endpoints require `Content-Type: application/json` and `X-Tank-Tactics: 1`.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/create` | `{name, matchName}`; establishes host cookie and returns recovery token |
+| `POST /api/join` | `{code, name}`; joins a lobby and establishes player cookie |
+| `POST /api/recover` | `{token}`; restores a player session |
+| `POST /api/logout` | Clears and revokes the current cookie, without resigning |
+| `GET /api/session` | Current session's match and player identity |
+| `GET /api/state?code=…` | Public snapshot plus the authenticated player's permitted private view |
+| `POST /api/action` | `{code, id, kind, x?, y?, targetId?, ballotDay?}`; move/shoot/transfer/upgrade/resign/vote. Votes name the open ballot's day; an empty `targetId` withdraws a vote. |
+| `POST /api/manage` | `{code, kind}`; start/pause/resume/cancel/leave |
+| `GET /healthz` | Availability only, no game information |
+
+Game rejections return `{ok:false,message}` without spending AP. Authentication, malformed input, and persistence errors use HTTP errors and `{error}`. The backend never accepts client balances, tank health, range, acting identity, or game timestamps.

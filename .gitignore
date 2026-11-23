@@ -1,0 +1,19 @@
+# Local notes and reference material.
+/todo.md
+/transcript.txt
+
+# Editor settings are local; shared tasks are part of the project.
+/.vscode/*
+!/.vscode/tasks.json
+/impl/.vscode/
+
+# Temporary artifacts and local secrets.
+*.tmp
+*.swp
+*~
+*.log
+/tmp/
+/impl/tmp/
+*.key
+state.enc.json
+server.lock

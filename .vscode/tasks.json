@@ -1,0 +1,30 @@
+{
+	"version": "2.0.0",
+	"options": { "cwd": "${workspaceFolder}/impl" },
+	"tasks": [
+		{
+			"label": "Tank Tactics: Build",
+			"type": "shell",
+			"command": "go",
+			"args": ["build", "."],
+			"problemMatcher": ["$go"],
+			"group": { "kind": "build", "isDefault": true }
+		},
+		{
+			"label": "Tank Tactics: Test",
+			"type": "shell",
+			"command": "go",
+			"args": ["test", "-race", "./..."],
+			"problemMatcher": ["$go"],
+			"group": "test"
+		},
+		{
+			"label": "Tank Tactics: Run",
+			"type": "shell",
+			"command": "go",
+			"args": ["run", "."],
+			"isBackground": true,
+			"problemMatcher": []
+		}
+	]
+}

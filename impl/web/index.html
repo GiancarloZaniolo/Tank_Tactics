@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#09141f">
+  <title>Tank Tactics</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="./">Tank Tactics</a>
+    <div class="connection"><span id="connection-dot" class="signal"></span><span id="connection-label">Connecting</span></div>
+  </header>
+  <main>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <section id="entry-view" aria-labelledby="entry-title">
+      <h1 id="entry-title">Matches</h1>
+      <div class="entry-grid">
+        <section class="panel entry-card"><h2>Create a match</h2>
+          <form id="create-form"><label for="create-name">Player name</label><input id="create-name" name="name" autocomplete="nickname" required maxlength="32"><label for="match-name">Match name</label><input id="match-name" name="matchName" required maxlength="64"><button class="button primary" type="submit">Create match</button></form>
+        </section>
+        <section class="panel entry-card"><h2>Join a match</h2>
+          <form id="join-form"><label for="join-code">Match code</label><input id="join-code" name="code" class="code-input" required autocapitalize="characters" spellcheck="false" maxlength="12"><label for="join-name">Player name</label><input id="join-name" name="name" autocomplete="nickname" required maxlength="32"><button class="button secondary" type="submit">Join match</button></form>
+        </section>
+        <section class="panel entry-card observe-card"><h2>Spectate a match</h2>
+          <form id="spectate-form"><label for="spectate-code">Match code</label><input id="spectate-code" name="code" class="code-input" required autocapitalize="characters" spellcheck="false" maxlength="128"><button class="button quiet" type="submit">Spectate match</button></form>
+          <details class="recovery-details"><summary>Recover a session</summary><form id="recover-form"><label for="recover-token">Recovery token</label><input id="recover-token" name="token" type="password" required autocomplete="off" spellcheck="false"><button class="button secondary" type="submit">Recover session</button></form></details>
+        </section>
+      </div>
+      <p class="entry-note">To test multiple players on one device, use separate browser profiles.</p>
+    </section>
+
+    <section id="token-panel" class="panel token-panel" aria-labelledby="token-title" hidden>
+      <div><h2 id="token-title">Recovery token</h2><p>Save this token to restore your session later. It is shown only once. Keep it private.</p></div>
+      <label for="recovery-token">Your recovery token</label><input id="recovery-token" readonly autocomplete="off" spellcheck="false"><div class="button-row"><button id="copy-token" class="button secondary" type="button">Copy token</button><button id="dismiss-token" class="button quiet" type="button">Dismiss</button></div>
+    </section>
+
+    <section id="game-view" aria-labelledby="match-title" hidden>
+      <div class="operation-header"><div><h1 id="match-title">Loading match…</h1><p class="muted">Match code: <span id="match-code"></span></p></div><div class="operation-tools"><button id="copy-code" class="button quiet" type="button">Copy code</button><button id="back-button" class="button quiet" type="button">Back to matches</button><button id="logout-button" class="button quiet" type="button" hidden>Log out</button></div></div>
+      <div class="status-strip panel"><div><span class="stat-label">Status</span><strong id="match-status">—</strong></div><div><span class="stat-label">Day</span><strong id="match-day">—</strong></div><div><span class="stat-label">Next day</span><strong id="countdown">—</strong></div><div><span class="stat-label">Players alive</span><strong id="alive-count">—</strong></div></div>
+      <div id="outcome" class="outcome" role="status" hidden></div>
+      <div class="dashboard-grid">
+        <section class="panel battlefield" aria-labelledby="board-title"><div class="panel-heading"><h2 id="board-title">Board</h2><span id="board-size" class="pill">—</span></div><div class="legend"><span><i class="legend-dot own"></i>You</span><span><i class="legend-dot opponent"></i>Other tank</span><span><i class="legend-dot move"></i>Move · 1 AP</span><span><i class="legend-dot range"></i>Shot and transfer range</span></div><p id="board-help" class="muted board-help">Click a tank or an empty adjacent cell to select it.</p><div id="board-scroll" class="board-scroll"><div id="board" class="board" role="group" aria-label="Board cells" aria-describedby="board-help"></div></div><p id="board-empty" class="empty-state">Waiting for the match to start.</p><div class="board-footer"><span id="selection-text">No target selected</span><span id="last-updated">Not yet updated</span></div></section>
+
+        <aside class="command-column">
+          <section class="panel commander-panel" aria-labelledby="commander-title"><h2 id="commander-title">Your tank</h2><p id="identity-label" class="muted">Spectator · public access only</p><div id="private-stats" class="private-stats" hidden><div class="ap-stat"><span class="stat-label">Action points</span><strong id="you-ap">—</strong></div><div><span class="stat-label">Health</span><strong id="you-health">—</strong></div><div><span class="stat-label">Range</span><strong id="you-range">—</strong></div></div><p id="action-hint" class="muted">Join a match to play.</p><div class="action-grid"><button id="move-button" class="button secondary" type="button" disabled>Move <small>1 AP</small></button><button id="shoot-button" class="button danger" type="button" disabled>Shoot <small>1 AP</small></button><button id="transfer-button" class="button secondary" type="button" disabled>Transfer <small>1 AP</small></button><button id="upgrade-button" class="button primary" type="button" disabled>Upgrade range <small>2 AP</small></button></div><button id="resign-button" class="text-button danger-text" type="button" disabled>Resign</button><div id="retry-panel" class="retry-panel" role="alert" hidden><p id="retry-message"></p><button id="retry-button" class="button primary" type="button">Retry same action</button><p class="muted">Retrying will not submit a new action.</p></div></section>
+          <section id="jury-panel" class="panel" aria-labelledby="jury-title" hidden>
+            <div class="panel-heading"><h2 id="jury-title">Jury ballot</h2><span class="pill">JURORS ONLY</span></div>
+            <p id="jury-status" class="muted"></p>
+            <ul id="jury-votes" class="roster" aria-label="Current juror selections"></ul>
+            <label for="jury-target">Living tank to support</label>
+            <select id="jury-target"></select>
+            <div class="button-row"><button id="vote-button" class="button primary" type="button">Save vote</button><button id="withdraw-button" class="button secondary" type="button">Withdraw vote</button></div>
+          </section>
+          <section id="manage-panel" class="panel" aria-labelledby="manage-title" hidden><h2 id="manage-title">Host controls</h2><p id="manage-hint" class="muted"></p><div class="button-row"><button id="start-button" class="button primary" type="button" hidden>Start match</button><button id="pause-button" class="button secondary" type="button" hidden>Pause</button><button id="resume-button" class="button secondary" type="button" hidden>Resume</button><button id="skip-day-button" class="button secondary" type="button" hidden>Skip to next day (debug)</button><button id="cancel-button" class="button quiet danger-text" type="button" hidden>Cancel match</button><button id="leave-button" class="button quiet" type="button" hidden>Leave lobby</button></div></section>
+          <section class="panel roster-panel" aria-labelledby="roster-title"><div class="panel-heading"><h2 id="roster-title">Players</h2><span id="roster-count" class="pill">0</span></div><ul id="roster" class="roster"></ul><h3 id="eliminated-title" class="eliminated-title" hidden>Eliminated</h3><ul id="eliminated-roster" class="roster eliminated"></ul></section>
+        </aside>
+
+        <section class="panel activity-panel" aria-labelledby="public-title"><div class="panel-heading"><div><h2 id="public-title">Match activity</h2></div></div><ol id="public-events" class="event-list" aria-label="Public activity"></ol><p id="public-empty" class="empty-state">No match activity yet.</p></section>
+        <section id="private-activity" class="panel activity-panel private-activity" aria-labelledby="private-title" hidden><div class="panel-heading"><div><h2 id="private-title">Your activity</h2></div></div><ol id="private-events" class="event-list" aria-label="Private activity"></ol><p id="private-empty" class="empty-state">No private updates yet.</p></section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
