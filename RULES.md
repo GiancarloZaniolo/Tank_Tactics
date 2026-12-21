@@ -50,7 +50,7 @@ Every tank starts with:
 | --- | --- |
 | Health | 3 |
 | Action points (AP) | 1 |
-| Shooting/transfer range | 2 |
+| Shooting/transfer range | 3 |
 | Status | Living |
 
 The initial AP is the day-0 income. There is no additional income at the start instant.
@@ -263,8 +263,8 @@ Additional requirements:
 These cases are normative examples; they do not add exceptions to the rules.
 
 1. **Orthogonal movement:** A tank at (2, 2) can spend 1 AP to move to an empty (3, 2). A direct move to (3, 3) is invalid and costs nothing; reaching it requires two separate legal moves via an empty intermediate cell, costing 2 AP in total.
-2. **Range boundary:** A tank at (2, 2) with range 2 can shoot a living tank at (4, 2) or (3, 3), but not one at (4, 4) or (5, 2).
-3. **Asymmetric transfer:** A range-4 tank can transfer to a range-2 tank four cells away. The recipient cannot transfer back unless it moves closer or upgrades.
+2. **Range boundary:** A tank at (2, 2) with range 3 can shoot a living tank at (5, 2) or (4, 3), but not one at (4, 4) or (6, 2).
+3. **Asymmetric transfer:** A range-4 tank can transfer to a range-3 tank four cells away. The recipient cannot transfer back unless it moves closer or upgrades.
 4. **Daisy chain:** A gives 1 AP to B; B may immediately give that point to C if C is within B's range. There is no forwarding fee.
 5. **Last blow:** A and B each inflict one nonlethal hit on C, then D inflicts the third hit. Only D is publicly credited. C's prior damage notifications do not identify A or B.
 6. **Concurrent AP use:** A has 1 AP and submits a move and a shot. Whichever request is processed first may succeed; the other fails for insufficient AP unless an intervening income or transfer supplies another point.

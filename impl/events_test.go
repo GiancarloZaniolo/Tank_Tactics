@@ -100,7 +100,7 @@ func TestStreamPrivacyReconnectAndLogout(t *testing.T) {
 	}
 	act(Order{ID: "1", Kind: "upgrade"})
 	upgrade := owner.read(t, "update")
-	if !strings.Contains(upgrade, `"range":3`) || strings.Contains(upgrade, `"players"`) || strings.Contains(upgrade, "publicEvents") {
+	if !strings.Contains(upgrade, `"range":4`) || strings.Contains(upgrade, `"players"`) || strings.Contains(upgrade, "publicEvents") {
 		t.Fatal("upgrade did not send only the owner's delta")
 	}
 	act(Order{ID: "2", Kind: "shoot", TargetID: bid})

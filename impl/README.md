@@ -20,7 +20,7 @@ Once at least two players join, the host can start the match. Select an empty ad
 
 [The rules](../RULES.md) are the gameplay specification:
 
-- 2–32 tanks, randomized distinct positions, three health, range two, one initial AP.
+- Choose a square board (5–30 cells per side) and daily income time in the host's lobby controls. The suggested size tracks the roster using the recorded game's density (14 players on 15 × 15). Edit it to override, or select **Use recommended size** to resume automatic updates. Both settings lock only on successful start. Up to 32 players can join; the final board must fit everyone. Tanks start at random positions with three health, range three (maximum five), and zero AP.
 - Fixed 24-hour boundaries from match start. At each active boundary every living tank gets 1 AP, including offline players.
 - Orthogonal movement and Manhattan shooting/transfer distance.
 - Unlimited saved AP, represented as arbitrary-precision integers and serialized as decimal strings.

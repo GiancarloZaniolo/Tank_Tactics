@@ -242,7 +242,7 @@ func (m *Match) startWithSettings(now time.Time, settings Settings) Result {
 		j := i + int(n.Int64())
 		cells[i], cells[j] = cells[j], cells[i]
 		p.X, p.Y = cells[i]%m.Size, cells[i]/m.Size
-		p.Alive, p.Health, p.Range, p.AP = true, 3, 2, "0"
+		p.Alive, p.Health, p.Range, p.AP = true, 3, 3, "0"
 	}
 	m.Status = "active"
 	m.StartedAt = now.UTC()

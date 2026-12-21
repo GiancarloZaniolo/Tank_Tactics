@@ -84,7 +84,7 @@ func TestEngineStart(t *testing.T) {
 					t.Fatalf("invalid or duplicate starting cell: %v", cell)
 				}
 				seen[cell] = true
-				if !p.Alive || p.Health != 3 || p.Range != 2 || p.AP != "0" || len(p.Events) != 0 {
+				if !p.Alive || p.Health != 3 || p.Range != 3 || p.AP != "0" || len(p.Events) != 0 {
 					t.Fatalf("incorrect starting tank: %+v", p)
 				}
 			}

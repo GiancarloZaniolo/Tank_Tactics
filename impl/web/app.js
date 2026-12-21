@@ -113,10 +113,12 @@
   $("board-side").addEventListener("input", () => {
     automaticSize = false;
     $("use-recommendation").hidden = false;
+    renderBoard();
   });
   $("use-recommendation").onclick = () => {
     automaticSize = true;
     renderControls();
+    renderBoard();
   };
 
   function renderControls() {
@@ -390,20 +392,40 @@
   };
 
   function renderBoard() {
-    const size = state?.size;
-    // Guard against malformed responses allocating an unbounded board.
-    const validSize = Number.isInteger(size) && size > 0 && size <= 100;
-    $("board-empty").hidden = validSize;
-    $("board").hidden = !validSize;
-    $("board-size").textContent = validSize ? `${size} × ${size}` : "—";
-    if (!validSize) { $("board-empty").textContent = "The board is not available yet."; return; }
+    const preview = phase() === "lobby" && isHost();
+    const input = $("board-side");
+    const size = preview ? input.valueAsNumber : state?.size;
     const board = $("board");
+    if (board.classList.contains("preview") !== preview) {
+      board.classList.toggle("preview", preview);
+      board.inert = preview;
+      boardDimension = 0;
+      $("board-title").textContent = preview ? "Board preview" : "Board";
+      document.querySelector(".battlefield .legend").hidden = preview;
+      $("selection-text").hidden = preview;
+    }
+    // Guard against malformed responses allocating an unbounded board.
+    const validSize = Number.isInteger(size) && size > 0 && size <= 100 && (!preview || input.validity.valid);
+    $("board-empty").hidden = validSize;
+    board.hidden = !validSize;
+    $("board-size").textContent = validSize ? `${size} × ${size}` : "—";
+    $("board-help").textContent = preview ? (validSize ? `${size * size} tiles · Tanks are placed when the match starts.` : "") : "Click a tank or an empty adjacent cell to select it.";
+    if (!validSize) {
+      $("board-empty").textContent = preview ? `Enter a whole number from ${input.min} to ${input.max} to preview the board.` : "The board is not available yet.";
+      return;
+    }
     if (boardDimension !== size) {
       const fragment = document.createDocumentFragment();
       cells.clear();
       board.style.setProperty("--size", String(size));
       for (let y = 0; y < size; y++) {
         for (let x = 0; x < size; x++) {
+          if (preview) {
+            const tile = document.createElement("span");
+            tile.className = "cell";
+            fragment.append(tile);
+            continue;
+          }
           const button = document.createElement("button");
           button.type = "button";
           button.tabIndex = -1;
@@ -423,6 +445,7 @@
       board.replaceChildren(fragment);
       boardDimension = size;
     }
+    if (preview) return;
     const occupied = new Map(players().filter((p) => p.alive && validPoint(p)).map((p) => [`${p.x},${p.y}`, p]));
     const you = ownPlayer();
     for (const [key, cell] of cells) {
@@ -527,9 +550,9 @@
     $("outcome").hidden = !ended;
     const winner = players().find((p) => p.id === state.winnerId);
     $("outcome").textContent = state.winnerId ? (winner ? `${winner.name} wins.` : "Match finished.") : phase() === "cancelled" ? "Match cancelled." : "Match finished.";
-    renderBoard();
     renderRoster();
     renderControls();
+    renderBoard();
     renderEvents("public-events", state.publicEvents, "public-empty");
     renderEvents("private-events", state.you ? state.privateEvents : [], "private-empty");
     renderCountdown();
