@@ -574,7 +574,7 @@ func engineCheckViewJSON(t *testing.T, m *Match, viewer string) {
 		t.Fatal("public roster missing tanks")
 	}
 	for _, p := range players {
-		if len(p) != 5 || p["id"] == nil || p["name"] == nil || p["x"] == nil || p["y"] == nil || p["alive"] == nil || p["health"] != nil {
+		if len(p) != 6 || p["appearance"] == nil || p["id"] == nil || p["name"] == nil || p["x"] == nil || p["y"] == nil || p["alive"] == nil || p["health"] != nil {
 			t.Fatalf("public tank has incorrect fields or health: %s", b)
 		}
 	}

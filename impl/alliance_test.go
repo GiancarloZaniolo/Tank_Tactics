@@ -7,6 +7,26 @@ import (
 	"time"
 )
 
+func TestLobbyDensityRecommendation(t *testing.T) {
+	m := engineMatch(engineTank("host", 0, 0, "0"))
+	m.Status, m.Size = "lobby", 0
+	for _, tc := range []struct{ count, side int }{{1, 6}, {2, 6}, {5, 9}, {10, 13}, {14, 15}, {20, 18}, {32, 23}, {3, 7}} {
+		for len(m.Players) < tc.count {
+			m.Players = append(m.Players, engineTank(fmt.Sprint(len(m.Players)), 0, 0, "0"))
+		}
+		m.Players = m.Players[:tc.count]
+		if got := m.view("host", engineTestEpoch).RecommendedSide; got != tc.side || m.Size != 0 {
+			t.Fatalf("%d players: got %d, want %d without locking the board", tc.count, got, tc.side)
+		}
+	}
+	if m.view("1", engineTestEpoch).RecommendedSide != 0 {
+		t.Fatal("non-host received lobby controls")
+	}
+	if !m.startWithSettings(engineTestEpoch, Settings{12, "22:00"}).OK || m.Size != 12 || m.view("host", engineTestEpoch).RecommendedSide != 0 {
+		t.Fatal("manual board size must win at start")
+	}
+}
+
 func TestPreparationAndRollover(t *testing.T) {
 	for _, tc := range []struct {
 		clock string
@@ -40,7 +60,7 @@ func TestPreparationAndRollover(t *testing.T) {
 func TestCreateSettings(t *testing.T) {
 	a, store := testApp(t)
 	for _, s := range []Settings{{4, "22:00"}, {31, "22:00"}, {15, "24:00"}, {15, "2:00"}, {15, "22:60"}, {16, "08:15"}} {
-		w := request(t, a, "POST", "/api/create", map[string]any{"name": "A", "matchName": "Test", "boardSize": s.BoardSize, "rollover": s.Rollover}, nil)
+		w := request(t, a, "POST", "/api/create", map[string]any{"name": "A", "matchName": "Test", "boardSize": s.BoardSize, "rollover": s.Rollover}, testUser(&a.db, a.now()))
 		if s.BoardSize != 16 {
 			if w.Code != 400 {
 				t.Fatalf("accepted invalid settings: %+v", s)
@@ -60,20 +80,24 @@ func TestCreateSettings(t *testing.T) {
 
 func TestHostLocksSettingsOnlyOnSuccessfulStart(t *testing.T) {
 	a, store := testApp(t)
-	w := request(t, a, "POST", "/api/create", map[string]any{"name": "Host", "matchName": "Draft", "boardSize": 5}, nil)
+	host := testUser(&a.db, a.now())
+	w := request(t, a, "POST", "/api/create", map[string]any{"name": "Host", "matchName": "Draft", "boardSize": 5}, host)
 	var lobby struct{ Code string }
 	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &lobby) != nil {
 		t.Fatal("create failed")
 	}
-	host := w.Result().Cookies()[0]
+	guest := testUser(&a.db, a.now())
 	for i := 1; i <= 25; i++ {
-		w = request(t, a, "POST", "/api/join", map[string]string{"code": lobby.Code, "name": fmt.Sprint(i)}, nil)
+		if i > 1 {
+			guest = testUser(&a.db, a.now())
+		}
+		w = request(t, a, "POST", "/api/join", map[string]string{"code": lobby.Code, "name": fmt.Sprint(i)}, guest)
 		if w.Code != 201 {
 			t.Fatalf("draft size blocked player %d", i+1)
 		}
 	}
 	start := map[string]any{"code": lobby.Code, "kind": "start", "boardSize": 8, "rollover": "09:45"}
-	if request(t, a, "POST", "/api/manage", start, w.Result().Cookies()[0]).Code != 403 {
+	if request(t, a, "POST", "/api/manage", start, guest).Code != 403 {
 		t.Fatal("non-host could start")
 	}
 	for _, settings := range []Settings{{5, "09:45"}, {0, "09:45"}, {8, "25:00"}, {8, ""}} {

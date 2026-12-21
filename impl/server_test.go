@@ -68,24 +68,28 @@ func request(t *testing.T, a *App, method, path string, body any, cookie *http.C
 	return w
 }
 
+// Game tests seed separate accounts without paying the password hashing cost.
+func testUser(d *Database, now time.Time) *http.Cookie {
+	key := randomID(8)
+	d.Users[key] = &User{Username: key, Salt: randomID(16), Hash: make([]byte, 32), Codes: map[string]bool{}, Matches: map[string]string{}}
+	return &http.Cookie{Name: "tt_session", Value: issueSession(d, key, now)}
+}
+
 func provision(t *testing.T, a *App) (string, *http.Cookie, *http.Cookie, string, string) {
 	t.Helper()
-	w := request(t, a, "POST", "/api/create", map[string]string{"name": "Alice", "matchName": "Test operation", "rollover": "00:00"}, nil)
+	c1, c2 := testUser(&a.db, a.now()), testUser(&a.db, a.now())
+	w := request(t, a, "POST", "/api/create", map[string]string{"name": "Alice", "matchName": "Test operation", "rollover": "00:00"}, c1)
 	if w.Code != 201 {
 		t.Fatalf("create: %s", w.Body.String())
 	}
-	var first map[string]string
-	_ = json.Unmarshal(w.Body.Bytes(), &first)
-	var raw struct{ Code, PlayerID, RecoveryToken string }
+	var raw Identity
 	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	c1 := w.Result().Cookies()[0]
-	w = request(t, a, "POST", "/api/join", map[string]string{"name": "Bob", "code": raw.Code}, nil)
+	w = request(t, a, "POST", "/api/join", map[string]string{"name": "Bob", "code": raw.Code}, c2)
 	if w.Code != 201 {
 		t.Fatalf("join: %s", w.Body.String())
 	}
-	c2 := w.Result().Cookies()[0]
 	var other struct{ PlayerID string }
 	_ = json.Unmarshal(w.Body.Bytes(), &other)
 	w = request(t, a, "POST", "/api/manage", map[string]string{"code": raw.Code, "kind": "start"}, c1)
@@ -240,31 +244,36 @@ func TestEncryptedRestartAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := request(t, a, "POST", "/api/create", map[string]string{"name": "SecretCommander", "matchName": "Encrypted operation"}, nil)
+	w := request(t, a, "POST", "/api/auth/register", map[string]string{"username": "Commander", "password": randomID(16)}, nil)
 	if w.Code != 201 {
-		t.Fatal(w.Body.String())
+		t.Fatal("registration failed")
 	}
-	var reply struct{ Code, PlayerID, RecoveryToken string }
+	var reply struct{ RecoveryCodes []string }
 	_ = json.Unmarshal(w.Body.Bytes(), &reply)
 	cookie := w.Result().Cookies()[0]
+	w = request(t, a, "POST", "/api/create", map[string]string{"name": "SecretCommander", "matchName": "Encrypted operation"}, cookie)
+	if w.Code != 201 || len(reply.RecoveryCodes) != 5 {
+		t.Fatal("match or codes missing")
+	}
 	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("weak cookie")
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, "state.enc.json"))
-	if bytes.Contains(data, []byte("SecretCommander")) || bytes.Contains(data, []byte(reply.RecoveryToken)) {
+	if bytes.Contains(data, []byte("SecretCommander")) || bytes.Contains(data, []byte(reply.RecoveryCodes[0])) {
 		t.Fatal("plaintext persisted")
 	}
-	request(t, a, "POST", "/api/logout", map[string]string{}, cookie)
+	request(t, a, "POST", "/api/auth/logout", map[string]string{}, cookie)
 	a, err = newApp(s, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w = request(t, a, "POST", "/api/recover", map[string]string{"token": reply.RecoveryToken}, nil)
+	reset := map[string]string{"username": "commander", "code": reply.RecoveryCodes[0], "newPassword": randomID(16)}
+	w = request(t, a, "POST", "/api/auth/recover", reset, nil)
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	w = request(t, a, "GET", "/api/session", nil, w.Result().Cookies()[0])
-	if !strings.Contains(w.Body.String(), reply.PlayerID) {
+	w = request(t, a, "GET", "/api/matches", nil, w.Result().Cookies()[0])
+	if !strings.Contains(w.Body.String(), "SecretCommander") || request(t, a, "POST", "/api/auth/recover", reset, nil).Code != 401 {
 		t.Fatal("incorrect recovery")
 	}
 	if bytes.Contains(data, []byte(cookie.Value)) {
@@ -441,7 +450,9 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 			m.Ballot.Votes[id] = ""
 		}
 		for _, id := range []string{"J1", "J2", "J3", "J4", "late"} {
-			jurors = append(jurors, &http.Cookie{Name: "tt_session", Value: issueSession(d, Identity{Code: code, PlayerID: id}, now)})
+			cookie := testUser(d, now)
+			d.Users[d.Sessions[digest(cookie.Value)].User].Matches[code] = id
+			jurors = append(jurors, cookie)
 		}
 		return nil
 	}); err != nil {
@@ -509,52 +520,13 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 	}
 }
 
-func TestLegacyClockMigrationPreservesBalancesAndReceipts(t *testing.T) {
-	a, store := testApp(t)
-	code, _, _, aid, _ := provision(t, a)
-	m := a.db.Matches[code]
-	start := time.Now().UTC().Add(-30 * time.Hour)
-	for i := range m.PublicEvents {
-		if m.PublicEvents[i].Text == matchStartedEvent {
-			m.PublicEvents[i].Text = legacyMatchStartedEvent
-			m.PublicEvents[i].Time = start
-		}
-	}
-	m.StartedAt, m.Ballot, m.Elapsed, m.Status = time.Time{}, nil, 22*time.Hour, "paused"
-	m.Settings = Settings{}
-	m.player(aid).AP = "17"
-	m.Receipts[aid+":old"] = Receipt{Order: Order{ID: "old", Kind: "move"}, Result: Result{OK: true}}
-	a.db.Version = 1
-	var err error
-	store.data, err = json.Marshal(a.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err = newApp(store, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m = a.db.Matches[code]
-	last := len(m.PublicEvents) - 1
-	shown := m.view("", time.Now()).PublicEvents[last]
-	if shown.Text != "Match started." || shown.ID != m.PublicEvents[last].ID || !shown.Time.Equal(start) || m.PublicEvents[last].Text != legacyMatchStartedEvent {
-		t.Fatal("legacy start message was not cleaned up without changing saved history")
-	}
-	if a.db.Version != databaseVersion || !m.StartedAt.Equal(start) || m.Day != 1 || m.Ballot.Day != 1 || m.player(aid).AP != "17" || !m.Receipts[aid+":old"].Result.OK {
-		t.Fatal("migration did not preserve existing state against the original fixed schedule")
-	}
-	if _, err := newApp(store, false); err != nil {
-		t.Fatalf("migrated snapshot did not reload: %v", err)
-	}
-}
-
-func TestLobbyLeaveTransfersHostAndInvalidatesRecovery(t *testing.T) {
+func TestLobbyLeaveTransfersHostAndKeepsAccount(t *testing.T) {
 	a, _ := testApp(t)
-	w := request(t, a, "POST", "/api/create", map[string]string{"name": "First", "matchName": "Lobby"}, nil)
-	var first struct{ Code, RecoveryToken string }
+	host := testUser(&a.db, a.now())
+	w := request(t, a, "POST", "/api/create", map[string]string{"name": "First", "matchName": "Lobby"}, host)
+	var first Identity
 	_ = json.Unmarshal(w.Body.Bytes(), &first)
-	host := w.Result().Cookies()[0]
-	w = request(t, a, "POST", "/api/join", map[string]string{"code": first.Code, "name": "Second"}, nil)
+	w = request(t, a, "POST", "/api/join", map[string]string{"code": first.Code, "name": "Second"}, testUser(&a.db, a.now()))
 	var second Identity
 	_ = json.Unmarshal(w.Body.Bytes(), &second)
 	w = request(t, a, "POST", "/api/manage", map[string]string{"code": first.Code, "kind": "leave"}, host)
@@ -564,9 +536,9 @@ func TestLobbyLeaveTransfersHostAndInvalidatesRecovery(t *testing.T) {
 	if a.db.Matches[first.Code].HostID != second.PlayerID {
 		t.Fatal("host not transferred")
 	}
-	w = request(t, a, "POST", "/api/recover", map[string]string{"token": first.RecoveryToken}, nil)
-	if w.Code != 401 {
-		t.Fatal("departed player recovered")
+	w = request(t, a, "GET", "/api/matches", nil, host)
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != "[]" {
+		t.Fatal("leaving should only remove the membership")
 	}
 }
 

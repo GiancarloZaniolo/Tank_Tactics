@@ -30,15 +30,17 @@ type Identity struct {
 }
 
 type Session struct {
-	Identity
+	User    string    `json:"user"`
+	ID      string    `json:"id"`
+	Created time.Time `json:"created"`
 	Expires time.Time `json:"expires"`
 }
 
 type Database struct {
-	Version  int                 `json:"version"`
-	Matches  map[string]*Match   `json:"matches"`
-	Sessions map[string]Session  `json:"sessions"`
-	Recovery map[string]Identity `json:"recovery"`
+	Version  int                `json:"version"`
+	Matches  map[string]*Match  `json:"matches"`
+	Sessions map[string]Session `json:"sessions"`
+	Users    map[string]*User   `json:"users"`
 }
 
 type SnapshotStore interface {
@@ -47,6 +49,10 @@ type SnapshotStore interface {
 }
 
 type App struct {
+	avatarDir     string
+	imageSlots    chan struct{}
+	authSlots     chan struct{}
+	limits        map[string]attempts
 	mu            sync.Mutex
 	db            Database
 	store         SnapshotStore
@@ -57,10 +63,11 @@ type App struct {
 	unavailable bool
 }
 
-const databaseVersion = 2
+const databaseVersion = 3
 
 func newApp(store SnapshotStore, secure bool) (*App, error) {
-	a := &App{store: store, now: time.Now, secureCookies: secure, db: Database{Version: databaseVersion, Matches: map[string]*Match{}, Sessions: map[string]Session{}, Recovery: map[string]Identity{}}}
+	a := &App{store: store, now: time.Now, secureCookies: secure, authSlots: make(chan struct{}, 2), imageSlots: make(chan struct{}, 1), limits: make(map[string]attempts),
+		db: Database{Version: databaseVersion, Matches: map[string]*Match{}, Sessions: map[string]Session{}, Users: map[string]*User{}}}
 	data, err := store.Load(context.Background())
 	if errors.Is(err, os.ErrNotExist) {
 		return a, nil
@@ -77,73 +84,24 @@ func newApp(store SnapshotStore, secure bool) (*App, error) {
 	if dec.Decode(new(any)) != io.EOF {
 		return nil, errors.New("trailing game state data")
 	}
-	if loaded.Version == 1 {
-		a.db = loaded
-		if err := a.update(func(d *Database) error {
-			if err := migrateDatabase(d, a.now()); err != nil {
-				return err
-			}
-			return prepareDatabase(*d)
-		}); err != nil {
-			return nil, fmt.Errorf("migrate saved matches: %w", err)
-		}
-		return a, nil
-	}
-	if err := prepareDatabase(loaded); err != nil {
+	if err := validateDatabase(loaded); err != nil {
 		return nil, err
+	}
+	for _, m := range loaded.Matches {
+		for _, p := range m.Players {
+			if p.Appearance == (Appearance{}) {
+				p.Appearance = defaultAppearance(m.Players)
+			} else if !p.Appearance.valid() {
+				return nil, errors.New("invalid player appearance")
+			}
+		}
 	}
 	a.db = loaded
 	return a, nil
 }
 
-func migrateDatabase(d *Database, now time.Time) error {
-	for _, m := range d.Matches {
-		if m == nil {
-			return errors.New("missing legacy match")
-		}
-		if m.Status == "active" || m.Status == "paused" {
-			for _, event := range m.PublicEvents {
-				if event.Text == legacyMatchStartedEvent || event.Text == matchStartedEvent {
-					m.StartedAt = event.Time
-					break
-				}
-			}
-			if m.StartedAt.IsZero() {
-				return errors.New("legacy match has no recorded start")
-			}
-			// Keep settled balances. The new rules apply only to future boundaries.
-			m.Day = m.dayAt(now)
-			m.Ballot = &Ballot{Day: m.Day, Votes: make(map[string]string)}
-		}
-		m.Elapsed, m.ActiveSince = 0, time.Time{}
-	}
-	d.Version = databaseVersion
-	return nil
-}
-
-// Upgrade older snapshots without resetting running clocks or existing votes.
-func prepareDatabase(d Database) error {
-	if err := validateDatabase(d); err != nil {
-		return err
-	}
-	for _, m := range d.Matches {
-		if m.Status == "lobby" {
-			m.Settings.defaults()
-		}
-		for _, p := range m.Players {
-			p.Range = min(p.Range, maxRange)
-			if !p.Alive && m.Ballot != nil {
-				if _, exists := m.Ballot.Votes[p.ID]; !exists {
-					m.Ballot.Votes[p.ID] = ""
-				}
-			}
-		}
-	}
-	return nil
-}
-
 func validateDatabase(d Database) error {
-	if d.Version != databaseVersion || d.Matches == nil || d.Sessions == nil || d.Recovery == nil {
+	if d.Version != databaseVersion || d.Matches == nil || d.Sessions == nil || d.Users == nil {
 		return errors.New("invalid database version or maps")
 	}
 	for code, m := range d.Matches {
@@ -155,7 +113,7 @@ func validateDatabase(d Database) error {
 		default:
 			return errors.New("invalid match status")
 		}
-		if m.Day < 0 || m.DebugTimeOffset < 0 || m.Elapsed != 0 || !m.ActiveSince.IsZero() {
+		if m.Day < 0 || m.DebugTimeOffset < 0 {
 			return errors.New("invalid game clock")
 		}
 		if m.Status == "active" || m.Status == "paused" {
@@ -165,7 +123,7 @@ func validateDatabase(d Database) error {
 		} else if m.Ballot != nil {
 			return errors.New("unexpected jury ballot")
 		}
-		if m.Settings != (Settings{}) && (!m.Settings.valid() || (m.Size != 0 && (m.Size != m.BoardSize || len(m.Players) > m.Size*m.Size))) {
+		if !m.Settings.valid() || (m.Size != 0 && (m.Size != m.BoardSize || len(m.Players) > m.Size*m.Size)) {
 			return errors.New("invalid match settings")
 		}
 		if m.Status != "lobby" && m.Status != "cancelled" && (m.Size < 5 || m.Size > 30) {
@@ -178,7 +136,7 @@ func validateDatabase(d Database) error {
 				return errors.New("invalid tank")
 			}
 			seen[p.ID] = true
-			if m.Size > 0 && (p.X < 0 || p.Y < 0 || p.X >= m.Size || p.Y >= m.Size || p.Range < 2 || p.Range > 2*(m.Size-1)) {
+			if m.Size > 0 && (p.X < 0 || p.Y < 0 || p.X >= m.Size || p.Y >= m.Size || p.Range < 2 || p.Range > maxRange) {
 				return errors.New("invalid tank geometry")
 			}
 			if m.Size > 0 && p.Alive {
@@ -198,7 +156,7 @@ func validateDatabase(d Database) error {
 			}
 		}
 	}
-	return nil
+	return validateAccounts(d)
 }
 
 // update publishes a cloned state only after encrypted persistence succeeds.
@@ -257,20 +215,26 @@ func (a *App) tickAt(now time.Time) error {
 
 func digest(token string) string { s := sha256.Sum256([]byte(token)); return hex.EncodeToString(s[:]) }
 
-func (a *App) identity(r *http.Request) (Identity, bool) {
+func (a *App) account(r *http.Request) (*User, bool) {
 	c, err := r.Cookie("tt_session")
 	if err != nil {
-		return Identity{}, false
+		return nil, false
 	}
 	s, ok := a.db.Sessions[digest(c.Value)]
 	if !ok || !a.now().Before(s.Expires) {
+		return nil, false
+	}
+	u := a.db.Users[s.User]
+	return u, u != nil
+}
+
+func (a *App) identity(r *http.Request, code string) (Identity, bool) {
+	u, ok := a.account(r)
+	if !ok {
 		return Identity{}, false
 	}
-	m := a.db.Matches[s.Code]
-	if m == nil || m.player(s.PlayerID) == nil {
-		return Identity{}, false
-	}
-	return s.Identity, true
+	player, ok := u.Matches[code]
+	return Identity{Code: code, PlayerID: player}, ok
 }
 
 func (a *App) setCookie(w http.ResponseWriter, token string) {
@@ -281,14 +245,14 @@ func (a *App) clearCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{Name: "tt_session", Value: "", Path: "/", HttpOnly: true, Secure: a.secureCookies, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 }
 
-func issueSession(d *Database, id Identity, now time.Time) string {
+func issueSession(d *Database, user string, now time.Time) string {
 	for k, s := range d.Sessions {
 		if !now.Before(s.Expires) {
 			delete(d.Sessions, k)
 		}
 	}
 	token := randomID(32)
-	d.Sessions[digest(token)] = Session{Identity: id, Expires: now.Add(30 * 24 * time.Hour)}
+	d.Sessions[digest(token)] = Session{User: user, ID: randomID(16), Created: now, Expires: now.Add(30 * 24 * time.Hour)}
 	return token
 }
 
@@ -338,12 +302,25 @@ func cleanCode(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
 
 func (a *App) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/session", a.session)
+	mux.HandleFunc("GET /api/auth/me", a.session)
+	mux.HandleFunc("GET /api/matches", a.matches)
+	mux.HandleFunc("GET /api/auth/sessions", a.sessions)
+	for _, kind := range []string{"register", "login", "recover", "password", "codes"} {
+		mux.HandleFunc("POST /api/auth/"+kind, a.authenticate(kind))
+	}
+	mux.HandleFunc("POST /api/auth/logout", a.logout)
+	mux.HandleFunc("POST /api/auth/logout-all", a.logoutAll)
+	mux.HandleFunc("POST /api/auth/revoke", a.revoke)
+	mux.HandleFunc("GET /join/{code}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/?join="+url.QueryEscape(cleanCode(r.PathValue("code"))), http.StatusSeeOther)
+	})
 	mux.HandleFunc("GET /api/state", a.state)
+	mux.HandleFunc("GET /api/presets", presets)
+	mux.HandleFunc("POST /api/appearance", a.appearance)
+	mux.HandleFunc("POST /api/avatar", a.uploadAvatar)
+	mux.HandleFunc("GET /api/avatar/{id}", a.avatar)
 	mux.HandleFunc("POST /api/create", a.create)
 	mux.HandleFunc("POST /api/join", a.join)
-	mux.HandleFunc("POST /api/recover", a.recover)
-	mux.HandleFunc("POST /api/logout", a.logout)
 	mux.HandleFunc("POST /api/action", a.action)
 	mux.HandleFunc("POST /api/manage", a.manage)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -400,12 +377,16 @@ func (a *App) handler() http.Handler {
 func (a *App) session(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	id, ok := a.identity(r)
-	if !ok {
-		apiError(w, 401, "No active session. Join or recover your commander.")
+	if a.unavailable {
+		apiError(w, 503, "Account state unavailable.")
 		return
 	}
-	writeJSON(w, 200, id)
+	u, ok := a.account(r)
+	if !ok {
+		apiError(w, 401, "Sign in to continue.")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"username": u.Username, "codesRemaining": len(u.Codes)})
 }
 
 func (a *App) state(w http.ResponseWriter, r *http.Request) {
@@ -423,7 +404,7 @@ func (a *App) state(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	playerID := ""
-	if id, ok := a.identity(r); ok && id.Code == code {
+	if id, ok := a.identity(r, code); ok {
 		playerID = id.PlayerID
 	}
 	v := m.view(playerID, now)
@@ -453,12 +434,12 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, ok := a.identity(r); ok {
-		apiError(w, 409, "Log out before joining a different match.")
+	u, ok := a.account(r)
+	if !ok {
+		apiError(w, 401, "Sign in to create a match.")
 		return
 	}
 	var id Identity
-	var token, recovery string
 	err := a.update(func(d *Database) error {
 		code := strings.ToUpper(randomID(6))
 		for d.Matches[code] != nil {
@@ -467,19 +448,17 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 		id = Identity{Code: code, PlayerID: randomID(16)}
 		m := &Match{Code: code, Name: matchName, HostID: id.PlayerID, Status: "lobby", Receipts: map[string]Receipt{}, Players: []*Tank{{ID: id.PlayerID, Name: name, Alive: true, AP: "0"}}}
 		m.Settings = q.Settings
+		m.Players[0].Appearance = defaultAppearance(nil)
 		emit(&m.PublicEvents, name+" created the lobby.", a.now())
 		d.Matches[code] = m
-		recovery = randomID(32)
-		d.Recovery[digest(recovery)] = id
-		token = issueSession(d, id, a.now())
+		d.Users[u.key()].Matches[code] = id.PlayerID
 		return nil
 	})
 	if err != nil {
 		apiError(w, 503, "Unable to persist match.")
 		return
 	}
-	a.setCookie(w, token)
-	writeJSON(w, 201, map[string]any{"code": id.Code, "playerId": id.PlayerID, "host": true, "recoveryToken": recovery})
+	writeJSON(w, 201, id)
 }
 
 func (a *App) join(w http.ResponseWriter, r *http.Request) {
@@ -498,8 +477,13 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 	q.Code = cleanCode(q.Code)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, ok := a.identity(r); ok {
-		apiError(w, 409, "Log out before joining a different match.")
+	u, ok := a.account(r)
+	if !ok {
+		apiError(w, 401, "Sign in to join a match.")
+		return
+	}
+	if _, joined := u.Matches[q.Code]; joined {
+		apiError(w, 409, "You already belong to this match. Open it from My games.")
 		return
 	}
 	m := a.db.Matches[q.Code]
@@ -518,46 +502,18 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id := Identity{Code: q.Code, PlayerID: randomID(16)}
-	recovery := randomID(32)
-	token := ""
 	err := a.update(func(d *Database) error {
 		m := d.Matches[q.Code]
-		m.Players = append(m.Players, &Tank{ID: id.PlayerID, Name: name, Alive: true, AP: "0"})
+		m.Players = append(m.Players, &Tank{ID: id.PlayerID, Name: name, Alive: true, AP: "0", Appearance: defaultAppearance(m.Players)})
 		emit(&m.PublicEvents, name+" joined the lobby.", a.now())
-		d.Recovery[digest(recovery)] = id
-		token = issueSession(d, id, a.now())
+		d.Users[u.key()].Matches[id.Code] = id.PlayerID
 		return nil
 	})
 	if err != nil {
 		apiError(w, 503, "Unable to persist join.")
 		return
 	}
-	a.setCookie(w, token)
-	writeJSON(w, 201, map[string]any{"code": id.Code, "playerId": id.PlayerID, "recoveryToken": recovery})
-}
-
-func (a *App) recover(w http.ResponseWriter, r *http.Request) {
-	var q struct {
-		Token string `json:"token"`
-	}
-	if !decode(w, r, &q) {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	id, ok := a.db.Recovery[digest(strings.TrimSpace(q.Token))]
-	if !ok || a.db.Matches[id.Code] == nil || a.db.Matches[id.Code].player(id.PlayerID) == nil {
-		apiError(w, 401, "Invalid recovery token.")
-		return
-	}
-	token := ""
-	err := a.update(func(d *Database) error { token = issueSession(d, id, a.now()); return nil })
-	if err != nil {
-		apiError(w, 503, "Unable to persist recovery.")
-		return
-	}
-	a.setCookie(w, token)
-	writeJSON(w, 200, id)
+	writeJSON(w, 201, id)
 }
 
 func (a *App) logout(w http.ResponseWriter, r *http.Request) {
@@ -585,8 +541,8 @@ func (a *App) action(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	id, ok := a.identity(r)
-	if !ok || id.Code != q.Code {
+	id, ok := a.identity(r, q.Code)
+	if !ok {
 		apiError(w, 401, "Player session required for this match.")
 		return
 	}
@@ -633,11 +589,12 @@ func (a *App) manage(w http.ResponseWriter, r *http.Request) {
 	q.Code = cleanCode(q.Code)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	id, ok := a.identity(r)
-	if !ok || id.Code != q.Code {
+	u, ok := a.account(r)
+	if !ok || u.Matches[q.Code] == "" {
 		apiError(w, 401, "Player session required.")
 		return
 	}
+	id := Identity{Code: q.Code, PlayerID: u.Matches[q.Code]}
 	m := a.db.Matches[q.Code]
 	if q.Kind != "leave" && m.HostID != id.PlayerID {
 		apiError(w, 403, "Only the match host can manage this match.")
@@ -709,16 +666,7 @@ func (a *App) manage(w http.ResponseWriter, r *http.Request) {
 				m.HostID = m.Players[0].ID
 				emit(&m.PublicEvents, m.Players[0].Name+" is now host.", now)
 			}
-			for k, s := range d.Sessions {
-				if s.Identity == id {
-					delete(d.Sessions, k)
-				}
-			}
-			for k, s := range d.Recovery {
-				if s == id {
-					delete(d.Recovery, k)
-				}
-			}
+			delete(d.Users[u.key()].Matches, q.Code)
 			result = Result{OK: true, Message: "Left the lobby."}
 		}
 		return nil
@@ -728,7 +676,7 @@ func (a *App) manage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q.Kind == "leave" && result.OK {
-		a.clearCookie(w)
+		a.removeAvatar(m.player(id.PlayerID).Appearance.Avatar)
 	}
 	writeJSON(w, 200, result)
 }

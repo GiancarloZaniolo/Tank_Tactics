@@ -63,6 +63,9 @@ func main() {
 	if err != nil {
 		log.Fatal("cannot load encrypted game state: ", err)
 	}
+	if err := app.initAvatars(filepath.Join(*dataDir, "avatars")); err != nil {
+		log.Fatal("cannot initialize avatar storage: ", err)
+	}
 	app.debugNextDay = *debug
 	srv := &http.Server{Addr: *listen, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -21,6 +21,7 @@
   let jurySelection = "";
   let juryRows = "";
   let boardDimension = 0;
+  let automaticSize = true;
   const cells = new Map();
   const eventSignatures = new Map();
   const rosterSignatures = new Map();
@@ -41,8 +42,8 @@
         method: payload === undefined ? "GET" : "POST",
         credentials: "same-origin",
         cache: "no-store",
-        headers: payload === undefined ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json", "X-Tank-Tactics": "1" },
-        body: payload === undefined ? undefined : JSON.stringify(payload),
+        headers: payload === undefined ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": payload instanceof Blob ? payload.type : "application/json", "X-Tank-Tactics": "1" },
+        body: payload === undefined || payload instanceof Blob ? payload : JSON.stringify(payload),
         signal: controller.signal,
       });
       if (response.status === 204 && response.ok) return { ok: true };
@@ -106,6 +107,15 @@
     renderControls();
   }
 
+  $("board-side").addEventListener("input", () => {
+    automaticSize = false;
+    $("use-recommendation").hidden = false;
+  });
+  $("use-recommendation").onclick = () => {
+    automaticSize = true;
+    renderControls();
+  };
+
   function renderControls() {
     const you = ownPlayer();
     const selected = target();
@@ -141,14 +151,27 @@
     const host = isHost();
     const canManage = !busy && !pendingOrder && synchronized;
     $("manage-panel").hidden = !you || !(host || lobby);
+    $("edit-appearance").hidden = !you || !lobby;
+    $("edit-appearance").disabled = !canManage;
+    if (you && lobby) paintIcon($("my-icon"), you.appearance);
+    else if ($("appearance-dialog").open) $("appearance-dialog").close();
     $("manage-title").textContent = host ? "Host controls" : "Lobby controls";
     $("manage-hint").hidden = !lobby;
     $("manage-hint").textContent = host ? "Share the code to invite players. At least two players are needed to start." : "The host will choose the board size and daily income time at start.";
     const startForm = $("start-form");
-    if (host && lobby && startForm.hidden) {
-      // Initialize only on entry, not on every polling response.
-      $("board-side").value = state.boardSize;
-      $("rollover").value = state.rollover;
+    if (host && lobby) {
+      if (startForm.hidden) {
+        automaticSize = true;
+        $("rollover").value = state.rollover;
+      }
+      const side = state.recommendedSide;
+      const count = players().length;
+      const roster = count < 2 ? "the minimum of 2 players" : `${count} players`;
+      const hint = `Recommended: ${side} × ${side} for ${roster} · Based on 14 players on a 15 × 15 board.`;
+      if ($("board-recommendation").textContent !== hint) $("board-recommendation").textContent = hint;
+      if (automaticSize) $("board-side").value = side;
+      $("use-recommendation").hidden = automaticSize;
+      $("use-recommendation").disabled = busy;
     }
     startForm.hidden = !(host && lobby);
     $("board-side").min = Math.max(5, Math.ceil(Math.sqrt(players().length)));
@@ -215,6 +238,155 @@
     $("withdraw-button").disabled = !canVote() || !ownVote;
   }
 
+  function paintIcon(node, appearance) {
+    const key = JSON.stringify(appearance ?? null);
+    if (node.dataset.appearance === key) return;
+    node.dataset.appearance = key;
+    node.classList.toggle("player-icon", !!appearance);
+    node.replaceChildren();
+    if (!appearance) return;
+    node.style.setProperty("--marker", appearance.color);
+    if (appearance.avatar) {
+      const img = new Image();
+      img.alt = "";
+      img.onerror = () => { if (node.contains(img)) node.textContent = "◆"; };
+      img.src = `/api/avatar/${appearance.avatar}?code=${encodeURIComponent(code)}`;
+      node.append(img);
+    } else node.textContent = appearance.icon;
+  }
+
+  const dialog = $("appearance-dialog");
+  const picture = $("picture");
+  const color = $("player-color");
+  const crop = $("crop");
+  let draft, bitmap, imageVersion = 0;
+
+  function clearPicture() {
+    imageVersion++;
+    bitmap?.close();
+    bitmap = null;
+    picture.value = "";
+    $("save-appearance").disabled = busy;
+    $("crop-tools").hidden = true;
+    crop.getContext("2d").clearRect(0, 0, crop.width, crop.height);
+  }
+
+  function preview() {
+    draft.color = color.value;
+    for (const button of $("icon-options").children) button.setAttribute("aria-pressed", String(!bitmap && draft.icon === button.textContent));
+    for (const button of $("color-options").children) button.setAttribute("aria-pressed", String(button.value === draft.color));
+    if (!bitmap) return paintIcon($("icon-preview"), draft);
+    const side = Math.min(bitmap.width, bitmap.height) / $("zoom").valueAsNumber;
+    const x = (bitmap.width - side) * $("crop-x").valueAsNumber / 100;
+    const y = (bitmap.height - side) * $("crop-y").valueAsNumber / 100;
+    const ctx = crop.getContext("2d");
+    ctx.clearRect(0, 0, crop.width, crop.height);
+    ctx.drawImage(bitmap, x, y, side, side, 0, 0, crop.width, crop.height);
+    const marker = $("icon-preview");
+    delete marker.dataset.appearance;
+    marker.style.setProperty("--marker", draft.color);
+    const small = document.createElement("canvas");
+    small.width = small.height = 64;
+    small.getContext("2d").drawImage(crop, 0, 0, 64, 64);
+    marker.replaceChildren(small);
+  }
+
+  function appearanceError(message) {
+    $("appearance-error").textContent = message;
+    $("appearance-error").hidden = !message;
+  }
+
+  function fillPresets({icons, colors}) {
+    for (const icon of icons) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = icon;
+      button.onclick = () => {
+        clearPicture();
+        draft = {icon};
+        appearanceError("");
+        preview();
+      };
+      $("icon-options").append(button);
+    }
+    for (const value of colors) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.value = value;
+      button.setAttribute("aria-label", `Color ${value}`);
+      button.style.setProperty("--swatch", value);
+      button.onclick = () => { color.value = value; preview(); };
+      $("color-options").append(button);
+    }
+  }
+
+  $("edit-appearance").onclick = async () => {
+    setBusy(true);
+    try {
+      if (!$("icon-options").childElementCount) fillPresets(await api("/api/presets"));
+      if (phase() !== "lobby" || !state.you) return;
+      draft = {...state.you.appearance};
+      color.value = draft.color;
+      $("preview-name").textContent = state.you.name;
+      appearanceError("");
+      preview();
+      dialog.showModal();
+    } catch (error) { notice(error.message, true); }
+    finally { setBusy(false); }
+  };
+  $("appearance-close").onclick = () => dialog.close();
+  dialog.oncancel = event => { if (busy) event.preventDefault(); };
+  dialog.onclose = () => {
+    clearPicture();
+    paintIcon($("icon-preview"), null);
+  };
+  for (const control of [color, $("zoom"), $("crop-x"), $("crop-y")]) control.oninput = preview;
+  picture.onchange = async () => {
+    const file = picture.files[0];
+    if (!file) return;
+    clearPicture();
+    const version = imageVersion;
+    $("save-appearance").disabled = true;
+    appearanceError("");
+    try {
+      if (file.size > 5 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error();
+      const decoded = await createImageBitmap(file);
+      if (version !== imageVersion) { decoded.close(); return; }
+      if (Math.max(decoded.width, decoded.height) > 4096) { decoded.close(); throw new Error(); }
+      bitmap = decoded;
+      $("zoom").value = 1;
+      $("crop-x").value = $("crop-y").value = 50;
+      $("crop-tools").hidden = false;
+    } catch {
+      if (version === imageVersion) appearanceError("Choose a valid PNG, JPEG or WebP up to 5 MiB and 4096 × 4096.");
+    } finally {
+      if (version === imageVersion) {
+        preview();
+        $("save-appearance").disabled = false;
+      }
+    }
+  };
+  $("appearance-form").onsubmit = async event => {
+    event.preventDefault();
+    if (busy || !synchronized || phase() !== "lobby") return;
+    setBusy(true);
+    $("appearance-fields").disabled = $("appearance-close").disabled = true;
+    try {
+      if (bitmap) {
+        const blob = await new Promise(resolve => crop.toBlob(resolve, "image/png"));
+        if (!blob) throw new Error("Could not prepare picture.");
+        await api(`/api/avatar?${new URLSearchParams({code, color: draft.color})}`, blob);
+      } else await api("/api/appearance", {code, color: draft.color, icon: draft.icon});
+      dialog.close();
+      await refresh();
+      notice("Appearance saved for this match.");
+    } catch (error) { appearanceError(error.message); }
+    finally {
+      $("appearance-fields").disabled = $("appearance-close").disabled = false;
+      setBusy(false);
+    }
+  };
+
   function renderBoard() {
     const size = state?.size;
     // Guard against malformed responses allocating an unbounded board.
@@ -264,8 +436,7 @@
       const label = `Cell ${cell.x}, ${cell.y}${tank ? `: ${tank.name}${own ? ", you" : ""}` : ": empty"}${move ? ", adjacent move destination" : ""}${range ? ", in firing range" : ""}`;
       if (cell.button.getAttribute("aria-label") !== label) cell.button.setAttribute("aria-label", label);
       cell.button.title = label;
-      const glyph = tank ? "▰" : "";
-      if (cell.glyph.textContent !== glyph) cell.glyph.textContent = glyph;
+      paintIcon(cell.glyph, tank?.appearance);
       const detail = own ? "You" : tank ? Array.from(tank.name).slice(0, 3).join("") : `${cell.x},${cell.y}`;
       if (cell.coord.textContent !== detail) cell.coord.textContent = detail;
     }
@@ -277,7 +448,7 @@
     $("alive-count").textContent = `${all.filter((p) => p.alive).length} / ${all.length}`;
     for (const [id, alive] of [["roster", true], ["eliminated-roster", false]]) {
       const list = all.filter((p) => !!p.alive === alive);
-      const signature = JSON.stringify([state.size, ...list.map((p) => [p.id, p.name, p.x, p.y, p.id === state.hostId, p.id === state.you?.id])]);
+      const signature = JSON.stringify([state.size, ...list.map((p) => [p.id, p.name, p.x, p.y, p.appearance, p.id === state.hostId, p.id === state.you?.id])]);
       if (rosterSignatures.get(id) === signature) continue;
       rosterSignatures.set(id, signature);
       const fragment = document.createDocumentFragment();
@@ -294,7 +465,10 @@
         const badge = document.createElement("span");
         badge.className = "roster-badge";
         badge.textContent = [player.id === state.you?.id ? "YOU" : "", player.id === state.hostId ? "HOST" : ""].filter(Boolean).join(" / ");
-        row.append(info, badge);
+        const marker = document.createElement("span");
+        marker.setAttribute("aria-hidden", "true");
+        paintIcon(marker, player.appearance);
+        row.append(marker, info, badge);
         fragment.append(row);
       }
       $(id).replaceChildren(fragment);
@@ -375,13 +549,21 @@
       const boundary = typeof data.nextBoundary === "string" ? Date.parse(data.nextBoundary) : NaN;
       boundaryAt = Number.isFinite(boundary) ? boundary : null;
       remainingAt = typeof data.remainingSeconds === "number" && Number.isFinite(data.remainingSeconds) ? Math.max(0, data.remainingSeconds) : null;
-      if (data.you) session = { code: requestedCode, playerId: data.you.id };
       connection("Connected", "online");
       $("last-updated").textContent = `Updated ${new Date(snapshotAt).toLocaleTimeString()}`;
       renderState();
     } catch (error) {
       if (requestedGeneration !== generation) return;
       synchronized = false;
+      if (error.status === 404) {
+        clearInterval(pollTimer);
+        if (!state) return false;
+        connection("Match unavailable", "offline");
+        $("last-updated").textContent = "Match no longer available.";
+        notice("This match no longer exists. Use Back to matches to choose another.", true);
+        renderControls();
+        return;
+      }
       connection("Connection interrupted", "offline");
       $("last-updated").textContent = `${error.message} Retrying every 3 seconds.`;
       $("board-empty").textContent = "Could not load the board. Retrying automatically.";
@@ -396,9 +578,14 @@
   }
 
   async function enterMatch(nextCode) {
+    const normalized = String(nextCode).trim().toUpperCase();
+    if (!/^[A-F0-9]{12}$/.test(normalized)) {
+      notice("Enter a 12-character match code using 0–9 and A–F.", true);
+      return false;
+    }
     clearInterval(pollTimer);
     generation++;
-    code = String(nextCode).trim();
+    code = normalized;
     state = null;
     selection = null;
     synchronized = false;
@@ -424,34 +611,23 @@
     $("eliminated-title").hidden = true;
     $("public-empty").hidden = false;
     $("outcome").hidden = true;
-    $("entry-view").hidden = true;
-    $("game-view").hidden = false;
     connection("Connecting", "");
     renderControls();
-    await refresh();
+    // Only navigate after the first lookup. A missing game is not an outage.
+    if (await refresh() === false) {
+      code = "";
+      connection(session ? "Signed in" : "Not signed in", "online");
+      notice("Match not found. Check your match code.", true);
+      return false;
+    }
+    history.replaceState(null, "", `/?match=${encodeURIComponent(code)}`);
+    $("entry-view").hidden = true;
+    $("game-view").hidden = false;
     schedulePoll();
+    return true;
   }
 
-  function returnToEntry() {
-    generation++;
-    clearInterval(pollTimer);
-    code = "";
-    state = null;
-    selection = null;
-    synchronized = false;
-    $("entry-view").hidden = false;
-    $("game-view").hidden = true;
-    connection(session ? "Signed in" : "Not signed in", "online");
-    $("create-name").focus();
-  }
-
-  function showToken(token) {
-    $("recovery-token").value = typeof token === "string" ? token : "";
-    $("token-panel").hidden = !token;
-    if (!token) notice("Session established, but no recovery token was supplied. Do not log out or clear your cookie unless you already saved a token.", true);
-  }
-
-  for (const kind of ["create", "join", "recover"]) {
+  for (const kind of ["create", "join"]) {
     $(`${kind}-form`).addEventListener("submit", async (event) => {
       event.preventDefault();
       if (busy || pendingOrder) return;
@@ -459,19 +635,11 @@
       const values = Object.fromEntries(new FormData(form));
       for (const key of Object.keys(values)) values[key] = values[key].trim();
       if (Object.values(values).some((value) => !value)) { notice("Please complete every field with a non-empty value.", true); return; }
-      if (session && kind !== "recover") { notice("You are already signed in to a match. Reload to return to it, or log out before joining another.", true); return; }
       setBusy(true);
       notice("");
       try {
         const data = await api(`/api/${kind}`, values);
-        // Surface the one-time token before a fallback session request can fail.
-        if (kind !== "recover") showToken(data.recoveryToken);
-        let identity = data;
-        if (!identity.code || !identity.playerId) identity = await api("/api/session");
-        if (!identity.code || !identity.playerId) throw new APIError("Session response did not include a match and player identity.", 200, false);
-        session = { code: identity.code, playerId: identity.playerId };
-        if (kind === "recover") { $("recover-token").value = ""; notice("Session recovered."); }
-        await enterMatch(identity.code);
+        await enterMatch(data.code);
       } catch (error) { notice(error.message, true); }
       finally { setBusy(false); }
     });
@@ -484,8 +652,9 @@
     if (!value) { notice("Enter a match code.", true); return; }
     notice("");
     setBusy(true);
-    await enterMatch(value);
-    setBusy(false);
+    try {
+      if (!await enterMatch(value)) $("spectate-code").focus();
+    } finally { setBusy(false); }
   });
 
   $("board").addEventListener("click", (event) => {
@@ -562,7 +731,7 @@
         const data = await api("/api/manage", request);
         if (typeof data.ok !== "boolean") throw new APIError("Management result is uncertain. Check the latest state before trying again.", 200, false);
         notice(data.message || (data.ok ? "Match updated." : "Request rejected."), !data.ok);
-        if (data.ok && kind === "leave") { session = null; returnToEntry(); }
+        if (data.ok && kind === "leave") location.replace("/");
         else await refresh();
       } catch (error) { notice(`${error.message} Check the latest state before repeating a management request.`, true); await refresh(); }
       finally { setBusy(false); }
@@ -571,65 +740,198 @@
 
   $("back-button").addEventListener("click", () => {
     if (busy || pendingOrder) return;
-    returnToEntry();
-    notice(session ? "You are still signed in. Reload to return to your match." : "You left spectator view.");
+    location.assign("/");
   });
 
-  $("logout-button").addEventListener("click", async () => {
+  const accountChannel = new BroadcastChannel("alliances-account");
+  accountChannel.onmessage = () => location.reload();
+
+  async function logout(all) {
     if (busy || pendingOrder) return;
-    if (!confirm("Log out of this browser? This only clears your session, not your tank. You can return only with a saved recovery token. Without one, access may be lost.")) return;
+    if (all && !confirm("Log out of all sessions, including this browser?")) return;
     setBusy(true);
     try {
-      const data = await api("/api/logout", {});
-      if (data.ok === false) throw new APIError(data.message || "Log out failed.", 200);
-      session = null;
-      $("recovery-token").value = "";
-      $("token-panel").hidden = true;
-      returnToEntry();
-      notice("Logged out. Use your recovery token to return to the match.");
+      await api(all ? "/api/auth/logout-all" : "/api/auth/logout", {});
+      accountChannel.postMessage("changed");
+      location.replace("/");
     } catch (error) { notice(`${error.message} Session clearing could not be confirmed.`, true); }
     finally { setBusy(false); }
-  });
+  }
+  for (const id of ["logout-button", "signout", "logout-all"]) $(id).onclick = () => logout(id === "logout-all");
 
-  async function copy(text, success, fallbackInput) {
+  async function copy(text, success) {
     try {
       await navigator.clipboard.writeText(text);
       notice(success);
     } catch {
-      if (fallbackInput) { fallbackInput.focus(); fallbackInput.select(); }
-      notice(fallbackInput ? "Clipboard unavailable. The token is selected for manual copying." : "Clipboard unavailable. Copy the match code from the match page.", true);
+      notice(`Clipboard unavailable. Copy manually: ${text}`, true);
     }
   }
-  $("copy-token").addEventListener("click", () => copy($("recovery-token").value, "Recovery token copied. Store it securely and do not share it.", $("recovery-token")));
-  $("copy-code").addEventListener("click", () => copy(code, "Match code copied. Friends should join from a different browser or profile."));
-  $("dismiss-token").addEventListener("click", () => {
-    if (!confirm("Have you stored the recovery token securely? This page cannot show it again after dismissal.")) return;
-    $("recovery-token").value = "";
-    $("token-panel").hidden = true;
-    if (code) $("copy-code").focus();
-    else $("create-name").focus();
-  });
+  $("copy-code").onclick = () => copy(code, "Match code copied.");
+  $("copy-invite").onclick = () => copy(`${location.origin}/join/${encodeURIComponent(code)}`, "Invitation link copied.");
+  $("copy-codes").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($("codes-list").textContent);
+      $("copy-codes").textContent = "Copied";
+    } catch { $("copy-codes").textContent = "Select and copy manually"; }
+  };
+  $("codes-dialog").oncancel = event => event.preventDefault();
+  $("saved-codes").onclick = () => {
+    $("codes-list").textContent = "";
+    $("codes-dialog").close();
+    location.reload();
+  };
 
   window.addEventListener("beforeunload", (event) => {
-    if (pendingOrder || !$("token-panel").hidden) { event.preventDefault(); event.returnValue = ""; }
+    if (pendingOrder || $("codes-dialog").open) { event.preventDefault(); event.returnValue = ""; }
   });
   window.addEventListener("online", () => { if (code) refresh(); });
   setInterval(renderCountdown, 1000);
 
+  let mode = "login";
+  function authMode(next) {
+    mode = next;
+    const form = $("auth-form");
+    const fields = form.elements;
+    form.reset();
+    for (const button of document.querySelectorAll("[data-mode]")) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+    $("entry-title").textContent = $("auth-submit").textContent = {login: "Sign in", register: "Create account", recover: "Reset password"}[mode];
+    $("recovery-field").hidden = fields.code.disabled = mode !== "recover";
+    fields.code.required = mode === "recover";
+    $("confirm-field").hidden = fields.confirm.disabled = mode === "login";
+    fields.confirm.required = mode !== "login";
+    fields.password.minLength = mode === "login" ? 1 : 12;
+    fields.password.autocomplete = mode === "login" ? "current-password" : "new-password";
+    $("password-label").textContent = mode === "recover" ? "New password" : "Password";
+    $("auth-help").textContent = mode === "login" ? "One account for all your games. Your player name can differ in each match." : "Use 12–256 characters. Keep your recovery codes somewhere safe; there is no email reset.";
+  }
+  for (const button of document.querySelectorAll("[data-mode]")) button.onclick = () => authMode(button.dataset.mode);
+
+  for (const id of ["auth", "password", "codes"]) {
+    $(`${id}-form`).onsubmit = async event => {
+      event.preventDefault();
+      if (busy) return;
+      const form = event.currentTarget;
+      const kind = id === "auth" ? mode : id;
+      const values = Object.fromEntries(new FormData(form));
+      if (values.confirm !== undefined && values.confirm !== (values.newPassword ?? values.password)) return notice("Passwords do not match.", true);
+      delete values.confirm;
+      if (kind === "recover") {
+        values.newPassword = values.password;
+        delete values.password;
+      }
+      if (kind === "codes" && !confirm("Replace all unused recovery codes? The old codes will stop working.")) return;
+      setBusy(true);
+      notice("");
+      try {
+        const data = await api(`/api/auth/${kind}`, values);
+        form.reset();
+        if (kind !== "codes") accountChannel.postMessage("changed");
+        if (data.recoveryCodes) {
+          $("codes-list").textContent = data.recoveryCodes.join("\n");
+          $("codes-dialog").showModal();
+        } else location.reload();
+      } catch (error) { notice(error.message, true); }
+      finally { setBusy(false); }
+    };
+  }
+
+  async function listSessions() {
+    const sessions = await api("/api/auth/sessions");
+    $("sessions").replaceChildren(...sessions.map(item => {
+      const row = document.createElement("div");
+      row.textContent = `${item.current ? "This browser" : "Other session"} · ${new Date(item.created).toLocaleString()} `;
+      if (!item.current) {
+        const revoke = document.createElement("button");
+        revoke.className = "text-button";
+        revoke.textContent = "Revoke";
+        revoke.onclick = async () => {
+          try { await api("/api/auth/revoke", {id: item.id}); await listSessions(); }
+          catch (error) { notice(error.message, true); }
+        };
+        row.append(revoke);
+      }
+      return row;
+    }));
+  }
+  $("settings-button").onclick = async () => {
+    $("settings").hidden = !$("settings").hidden;
+    if ($("settings").hidden) {
+      $("password-form").reset(); $("codes-form").reset();
+      return;
+    }
+    try { await listSessions(); } catch (error) { notice(error.message, true); }
+  };
+
+  function renderGames(games) {
+    for (const game of games) {
+      const link = document.createElement("a");
+      link.className = "panel game-link";
+      link.href = `/?match=${encodeURIComponent(game.code)}`;
+      const body = document.createElement("span");
+      const name = document.createElement("strong");
+      name.textContent = game.name;
+      const info = document.createElement("small");
+      const details = [game.player, game.host && "Host", game.status === "lobby" ? `${game.total} joined` : `${game.alive}/${game.total} alive`];
+      if (game.ap !== undefined) details.push(`${game.ap} AP`);
+      if (game.voted !== undefined) details.push(game.voted ? "Juror · vote cast" : "Juror · vote pending");
+      if (game.nextBoundary) details.push(`Rollover ${new Date(game.nextBoundary).toLocaleString()}`);
+      info.textContent = details.filter(Boolean).join(" · ");
+      body.append(name, info);
+      const status = document.createElement("span");
+      status.textContent = `${game.status}${game.nextBoundary ? ` · Day ${game.day}` : ""} →`;
+      link.append(body, status);
+      const past = ["finished", "cancelled"].includes(game.status);
+      $(past ? "past-games" : "games").append(link);
+    }
+    $("archive").hidden = !$("past-games").childElementCount;
+    if (!$("games").childElementCount) $("games").textContent = "No current games. Create a match or join with a code below.";
+  }
+
+  async function invitation(value) {
+    const match = await api(`/api/state?code=${encodeURIComponent(value)}`);
+    if (match.you) return enterMatch(match.code);
+    $("invitation").hidden = false;
+    $("invite-title").textContent = `Invitation · ${match.name}`;
+    const host = match.players.find(p => p.id === match.hostId)?.name;
+    const open = match.status === "lobby" && match.players.length < 32;
+    const hint = !open ? "Joining is closed." : session ? "Choose your player name below to join." : "Sign in or create an account to join.";
+    const count = match.players.length;
+    $("invite-summary").textContent = `Host: ${host} · ${count} ${count === 1 ? "player" : "players"} · ${match.status}. ${hint}`;
+    $("invite-open").onclick = () => enterMatch(match.code);
+    $("invite-dismiss").onclick = () => location.replace("/");
+    $("spectate-code").value = match.code;
+    if (open && session) {
+      $("join-code").value = match.code;
+      $("invite-open").before(Object.assign(document.createElement("a"), {href: "#join-name", className: "button primary", textContent: "Choose player name"}));
+    }
+  }
+
   async function initialize() {
     setBusy(true);
+    const query = new URLSearchParams(location.search);
     try {
-      const identity = await api("/api/session");
-      if (!identity.code || !identity.playerId) throw new APIError("Session response is incomplete.", 200, false);
-      session = { code: identity.code, playerId: identity.playerId };
-      await enterMatch(identity.code);
-    } catch (error) {
-      if (error.status === 401) connection("Not signed in", "online");
-      else {
-        connection("Server unavailable", "offline");
-        notice(`${error.message} Session recovery could not be checked. Reload to retry; the forms remain available when the backend is ready.`, true);
+      try { session = await api("/api/auth/me"); }
+      catch (error) { if (error.status !== 401) throw error; }
+      if (query.has("match")) {
+        const requested = query.get("match");
+        if (await enterMatch(requested)) return;
+        history.replaceState(null, "", "/");
+        $("spectate-code").value = requested;
       }
-    } finally { setBusy(false); }
+      $("entry-view").hidden = false;
+      $("auth-card").hidden = !!session;
+      for (const id of ["create-card", "join-card", "dashboard", "account-tools"]) $(id).hidden = !session;
+      connection(session ? "Signed in" : "Not signed in", "online");
+      if (session) {
+        $("entry-title").textContent = "My games";
+        $("account-name").textContent = session.username;
+        $("codes-count").textContent = `${session.codesRemaining} unused codes. Replacing them invalidates the old set.`;
+        renderGames(await api("/api/matches"));
+      } else authMode("login");
+      if (query.get("join")) await invitation(query.get("join"));
+    } catch (error) { notice(error.message, true); }
+    finally { setBusy(false); }
   }
   initialize();
 })();

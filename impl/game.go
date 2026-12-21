@@ -32,7 +32,6 @@ func (s Settings) valid() bool {
 }
 
 const matchStartedEvent = "Match started."
-const legacyMatchStartedEvent = "Match started. Positions are public; resources are private."
 
 type Event struct {
 	ID   int       `json:"id"`
@@ -41,6 +40,8 @@ type Event struct {
 }
 
 type Tank struct {
+	Appearance Appearance `json:"appearance"`
+
 	ID     string  `json:"id"`
 	Name   string  `json:"name"`
 	X      int     `json:"x"`
@@ -93,11 +94,8 @@ type Match struct {
 	StartedAt       time.Time          `json:"startedAt,omitzero"`
 	DebugTimeOffset time.Duration      `json:"debugTimeOffset,omitempty"`
 	Ballot          *Ballot            `json:"ballot,omitempty"`
-	// Legacy snapshot fields, read only during migration.
-	Elapsed     time.Duration `json:"elapsed,omitempty"`
-	ActiveSince time.Time     `json:"activeSince,omitzero"`
-	Day         int64         `json:"day"`
-	WinnerID    string        `json:"winnerId"`
+	Day             int64              `json:"day"`
+	WinnerID        string             `json:"winnerId"`
 }
 
 func randomID(n int) string {
@@ -424,6 +422,8 @@ func (m *Match) vote(p *Tank, o Order) Result {
 }
 
 type PublicTank struct {
+	Appearance Appearance `json:"appearance"`
+
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	X     int    `json:"x"`
@@ -440,6 +440,7 @@ type OwnTank struct {
 
 type View struct {
 	Settings
+	RecommendedSide  int          `json:"recommendedSide,omitempty"`
 	Preparing        bool         `json:"preparing,omitempty"`
 	Code             string       `json:"code"`
 	Name             string       `json:"name"`
@@ -471,19 +472,15 @@ type JuryVote struct {
 func (m *Match) view(playerID string, now time.Time) View {
 	v := View{Code: m.Code, Name: m.Name, Status: m.Status, HostID: m.HostID, Size: m.Size, Day: m.Day, WinnerID: m.WinnerID, Players: []PublicTank{}, PublicEvents: m.PublicEvents, PrivateEvents: []Event{}}
 	v.Settings = m.Settings
+	if m.Status == "lobby" && playerID == m.HostID {
+		// The recorded game had 14 players on 225 cells. Scale area, not side.
+		// Show the minimum playable roster's suggestion while the host is alone.
+		count := max(2, len(m.Players))
+		v.RecommendedSide = int(math.Round(15 * math.Sqrt(float64(count)/14)))
+	}
 	v.Preparing = m.Day == 0 && m.Rollover != "" && (m.Status == "active" || m.Status == "paused")
 	if v.PublicEvents == nil {
 		v.PublicEvents = []Event{}
-	}
-	for i, event := range v.PublicEvents {
-		if event.Text == matchStartedEvent {
-			break
-		}
-		if event.Text == legacyMatchStartedEvent {
-			v.PublicEvents = append([]Event(nil), v.PublicEvents...)
-			v.PublicEvents[i].Text = matchStartedEvent
-			break // A match can only start once.
-		}
 	}
 	if m.Status == "active" || m.Status == "paused" {
 		next := m.boundary(m.Day + 1).UTC()
@@ -501,7 +498,7 @@ func (m *Match) view(playerID string, now time.Time) View {
 		}
 	}
 	for _, p := range m.Players {
-		public := PublicTank{ID: p.ID, Name: p.Name, X: p.X, Y: p.Y, Alive: p.Alive}
+		public := PublicTank{ID: p.ID, Name: p.Name, X: p.X, Y: p.Y, Alive: p.Alive, Appearance: p.Appearance}
 		v.Players = append(v.Players, public)
 		if p.ID == playerID {
 			v.You = &OwnTank{PublicTank: public, Health: p.Health, AP: p.AP, Range: p.Range}

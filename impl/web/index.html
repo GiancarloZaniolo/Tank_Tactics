@@ -15,10 +15,55 @@
   </header>
   <main>
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-    <section id="entry-view" aria-labelledby="entry-title">
-      <h1 id="entry-title">Matches</h1>
+    <dialog id="codes-dialog" class="panel" aria-labelledby="codes-title">
+      <h2 id="codes-title">Save your recovery codes</h2>
+      <p>Keep these in your password manager. Each code resets your password once. They won’t be shown again.</p>
+      <pre id="codes-list"></pre>
+      <div class="button-row"><button id="copy-codes" class="button secondary">Copy codes</button><button id="saved-codes" class="button primary">I’ve saved them</button></div>
+    </dialog>
+    <section id="entry-view" aria-labelledby="entry-title" hidden>
+      <div id="invitation" class="panel" hidden>
+        <h2 id="invite-title">Match invitation</h2>
+        <p id="invite-summary"></p>
+        <div class="button-row"><button id="invite-open" class="button secondary">Spectate</button><button id="invite-dismiss" class="button quiet">Dismiss</button></div>
+      </div>
+      <div class="operation-header"><h1 id="entry-title">Sign in</h1>
+        <div id="account-tools" class="button-row" hidden><span id="account-name"></span><button class="button quiet" id="settings-button">Account settings</button><button class="button quiet" id="signout">Log out</button></div>
+      </div>
+      <section id="settings" class="panel" hidden>
+        <h2>Account settings</h2>
+        <div class="entry-grid">
+          <form id="password-form" method="post">
+            <h3>Change password</h3>
+            <label>Current password<input name="password" type="password" required autocomplete="current-password"></label>
+            <label>New password<input name="newPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+            <label>Confirm new password<input name="confirm" type="password" required autocomplete="new-password"></label>
+            <button type="submit" class="button secondary">Change and sign out other sessions</button>
+          </form>
+          <form id="codes-form" method="post">
+            <h3>Recovery codes</h3><p id="codes-count" class="muted"></p>
+            <label>Current password<input name="password" type="password" required autocomplete="current-password"></label>
+            <button type="submit" class="button secondary">Replace recovery codes</button>
+          </form>
+          <div><h3>Signed-in sessions</h3><div id="sessions"></div><button id="logout-all" class="button quiet">Log out everywhere</button></div>
+        </div>
+      </section>
+      <section id="dashboard" hidden>
+        <div id="games" class="game-list"></div>
+        <details id="archive" hidden><summary>Previous games</summary><div id="past-games" class="game-list"></div></details>
+      </section>
       <div class="entry-grid">
-        <section class="panel entry-card"><h2>Create a match</h2>
+        <section class="panel entry-card" id="auth-card">
+          <div class="button-row"><button class="button quiet" data-mode="login">Sign in</button><button class="button quiet" data-mode="register">Create account</button><button class="text-button" data-mode="recover">Forgot password?</button></div>
+          <form id="auth-form" method="post">
+            <label>Username<input name="username" required pattern="[a-zA-Z0-9_\-]{3,32}" maxlength="32" autocomplete="username" placeholder="3–32 letters, digits, _ or -"></label>
+            <label id="recovery-field" hidden>One unused recovery code<input name="code" type="password" autocomplete="off" disabled></label>
+            <label><span id="password-label">Password</span><input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
+            <label id="confirm-field" hidden>Confirm password<input name="confirm" type="password" autocomplete="new-password" disabled></label>
+            <p id="auth-help" class="muted"></p><button type="submit" class="button primary" id="auth-submit">Sign in</button>
+          </form>
+        </section>
+        <section class="panel entry-card" id="create-card" hidden><h2>Create a match</h2>
           <form id="create-form">
             <label for="create-name">Player name</label><input id="create-name" name="name" autocomplete="nickname" required maxlength="32">
             <label for="match-name">Match name</label><input id="match-name" name="matchName" required maxlength="64">
@@ -26,24 +71,47 @@
             <button class="button primary" type="submit">Create match</button>
           </form>
         </section>
-        <section class="panel entry-card"><h2>Join a match</h2>
+        <section class="panel entry-card" id="join-card" hidden><h2>Join a match</h2>
           <form id="join-form"><label for="join-code">Match code</label><input id="join-code" name="code" class="code-input" required autocapitalize="characters" spellcheck="false" maxlength="12"><label for="join-name">Player name</label><input id="join-name" name="name" autocomplete="nickname" required maxlength="32"><button class="button secondary" type="submit">Join match</button></form>
         </section>
         <section class="panel entry-card observe-card"><h2>Spectate a match</h2>
           <form id="spectate-form"><label for="spectate-code">Match code</label><input id="spectate-code" name="code" class="code-input" required autocapitalize="characters" spellcheck="false" maxlength="128"><button class="button quiet" type="submit">Spectate match</button></form>
-          <details class="recovery-details"><summary>Recover a session</summary><form id="recover-form"><label for="recover-token">Recovery token</label><input id="recover-token" name="token" type="password" required autocomplete="off" spellcheck="false"><button class="button secondary" type="submit">Recover session</button></form></details>
+          <p class="muted">No account needed to watch. Only public game information is visible.</p>
         </section>
       </div>
-      <p class="entry-note">To test multiple players on one device, use separate browser profiles.</p>
     </section>
 
-    <section id="token-panel" class="panel token-panel" aria-labelledby="token-title" hidden>
-      <div><h2 id="token-title">Recovery token</h2><p>Save this token to restore your session later. It is shown only once. Keep it private.</p></div>
-      <label for="recovery-token">Your recovery token</label><input id="recovery-token" readonly autocomplete="off" spellcheck="false"><div class="button-row"><button id="copy-token" class="button secondary" type="button">Copy token</button><button id="dismiss-token" class="button quiet" type="button">Dismiss</button></div>
-    </section>
-
+    <dialog class="panel" id="appearance-dialog" aria-labelledby="appearance-title">
+      <form id="appearance-form">
+        <div class="panel-heading"><h2 id="appearance-title">Your match icon</h2><button class="button quiet" type="button" id="appearance-close">Cancel</button></div>
+        <fieldset id="appearance-fields">
+          <div class="appearance-preview">
+            <span id="icon-preview" class="player-icon" aria-hidden="true"></span>
+            <div><strong id="preview-name"></strong><div class="muted">Visible to players and spectators. Locks at start.</div></div>
+          </div>
+          <h3>Choose an icon</h3>
+          <div id="icon-options" class="pick-grid" role="group" aria-label="Preset icons"></div>
+          <label for="picture">Or upload a picture</label>
+          <input type="file" id="picture" accept="image/png,image/jpeg,image/webp" aria-describedby="picture-hint">
+          <small class="muted" id="picture-hint">PNG, JPEG or WebP · up to 5 MiB and 4096 × 4096. Only the square crop is uploaded.</small>
+          <div id="crop-tools" hidden>
+            <canvas id="crop" width="256" height="256" aria-label="Square crop preview"></canvas>
+            <div>
+              <label>Zoom<input type="range" id="zoom" min="1" max="5" step="0.05" value="1"></label>
+              <label>Horizontal position<input type="range" id="crop-x" min="0" max="100" value="50"></label>
+              <label>Vertical position<input type="range" id="crop-y" min="0" max="100" value="50"></label>
+            </div>
+          </div>
+          <h3>Marker color</h3>
+          <div id="color-options" class="pick-grid" role="group" aria-label="Preset colors"></div>
+          <label class="custom-color">Custom color <input id="player-color" type="color"></label>
+        </fieldset>
+        <div id="appearance-error" role="alert" hidden></div>
+        <button class="button primary" id="save-appearance" type="submit">Save appearance</button>
+      </form>
+    </dialog>
     <section id="game-view" aria-labelledby="match-title" hidden>
-      <div class="operation-header"><div><h1 id="match-title">Loading match…</h1><p class="muted">Match code: <span id="match-code"></span></p></div><div class="operation-tools"><button id="copy-code" class="button quiet" type="button">Copy code</button><button id="back-button" class="button quiet" type="button">Back to matches</button><button id="logout-button" class="button quiet" type="button" hidden>Log out</button></div></div>
+      <div class="operation-header"><div><h1 id="match-title">Loading match…</h1><p class="muted">Match code: <span id="match-code"></span></p></div><div class="operation-tools"><button id="copy-invite" class="button secondary" type="button">Copy invitation link</button><button id="copy-code" class="button quiet" type="button">Copy code</button><button id="back-button" class="button quiet" type="button">Back to matches</button><button id="logout-button" class="button quiet" type="button" hidden>Log out</button></div></div>
       <div class="status-strip panel"><div><span class="stat-label">Status</span><strong id="match-status">—</strong></div><div><span class="stat-label">Day</span><strong id="match-day">—</strong></div><div><span class="stat-label">Next day</span><strong id="countdown">—</strong></div><div><span class="stat-label">Players alive</span><strong id="alive-count">—</strong></div></div>
       <div id="outcome" class="outcome" role="status" hidden></div>
       <div class="dashboard-grid">
@@ -61,10 +129,13 @@
           </section>
           <section id="manage-panel" class="panel" aria-labelledby="manage-title" hidden>
             <h2 id="manage-title">Host controls</h2>
+            <button type="button" class="button secondary" id="edit-appearance" hidden><span class="player-icon" id="my-icon" aria-hidden="true"></span>Edit appearance</button>
             <p id="manage-hint" class="muted"></p>
             <form id="start-form" hidden>
               <label for="board-side">Square board · cells per side</label>
-              <input id="board-side" name="boardSize" type="number" min="5" max="30" required>
+              <input id="board-side" name="boardSize" type="number" min="5" max="30" aria-describedby="board-recommendation" required>
+              <small id="board-recommendation" class="muted" aria-live="polite"></small>
+              <button id="use-recommendation" class="button quiet" type="button" hidden>Use recommended size</button>
               <label for="rollover">Daily income (UTC)</label>
               <input id="rollover" name="rollover" type="time" required>
               <small class="muted">Starting locks these settings and the roster. Players start with 0 AP until the first payout.</small>
