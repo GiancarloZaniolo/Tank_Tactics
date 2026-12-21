@@ -1,0 +1,13 @@
+[Unit]
+Description=Tank Tactics 5 GB data filesystem
+Before=docker.service
+RequiresMountsFor=/var/lib
+
+[Mount]
+What=/var/lib/tanktactics.img
+Where=/srv/tanktactics
+Type=ext4
+Options=loop,nodev,nosuid,noexec
+
+[Install]
+WantedBy=local-fs.target

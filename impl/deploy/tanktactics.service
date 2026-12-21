@@ -1,0 +1,23 @@
+[Unit]
+Description=Tank Tactics game server
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=tanktactics
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/tanktactics -listen 127.0.0.1:18083 -data /var/lib/tanktactics -secure-cookies
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

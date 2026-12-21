@@ -8,6 +8,10 @@
 !/.vscode/tasks.json
 /impl/.vscode/
 
+# Host-specific deployment files and local game state are never public templates.
+/impl/deploy-private/
+/impl/data/
+
 # Temporary artifacts and local secrets.
 *.tmp
 *.swp

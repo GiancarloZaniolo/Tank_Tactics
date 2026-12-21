@@ -1,0 +1,26 @@
+services:
+  tanktactics:
+    container_name: tanktactics
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18083:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SQLITE_TMPDIR: /data
+    volumes:
+      - type: bind
+        source: /srv/tanktactics/data
+        target: /data
+        bind:
+          create_host_path: false
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "3"
