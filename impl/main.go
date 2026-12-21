@@ -70,23 +70,8 @@ func main() {
 	srv := &http.Server{Addr: *listen, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				app.mu.Lock()
-				err := app.tick()
-				app.mu.Unlock()
-				if err != nil {
-					log.Print("encrypted storage unavailable; restart after fixing storage")
-				}
-			}
-		}
-	}()
+	srv.BaseContext = func(net.Listener) context.Context { return ctx }
+	go app.schedule(ctx)
 	go func() {
 		<-ctx.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

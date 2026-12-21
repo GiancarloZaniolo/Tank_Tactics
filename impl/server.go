@@ -49,6 +49,8 @@ type SnapshotStore interface {
 }
 
 type App struct {
+	streams       map[chan struct{}]string
+	reschedule    chan struct{}
 	avatarDir     string
 	imageSlots    chan struct{}
 	authSlots     chan struct{}
@@ -67,6 +69,7 @@ const databaseVersion = 3
 
 func newApp(store SnapshotStore, secure bool) (*App, error) {
 	a := &App{store: store, now: time.Now, secureCookies: secure, authSlots: make(chan struct{}, 2), imageSlots: make(chan struct{}, 1), limits: make(map[string]attempts),
+		streams: make(map[chan struct{}]string), reschedule: make(chan struct{}, 1),
 		db: Database{Version: databaseVersion, Matches: map[string]*Match{}, Sessions: map[string]Session{}, Users: map[string]*User{}}}
 	data, err := store.Load(context.Background())
 	if errors.Is(err, os.ErrNotExist) {
@@ -184,14 +187,13 @@ func (a *App) update(fn func(*Database) error) error {
 	defer cancel()
 	if err = a.store.Save(ctx, data); err != nil {
 		a.unavailable = true
+		a.notify(nil)
 		return errors.New("encrypted storage write failed; restart required")
 	}
+	previous := a.db
 	a.db = next
+	a.notify(&previous)
 	return nil
-}
-
-func (a *App) tick() error {
-	return a.tickAt(a.now())
 }
 
 func (a *App) tickAt(now time.Time) error {
@@ -315,6 +317,7 @@ func (a *App) handler() http.Handler {
 		http.Redirect(w, r, "/?join="+url.QueryEscape(cleanCode(r.PathValue("code"))), http.StatusSeeOther)
 	})
 	mux.HandleFunc("GET /api/state", a.state)
+	mux.HandleFunc("GET /api/events", a.events)
 	mux.HandleFunc("GET /api/presets", presets)
 	mux.HandleFunc("POST /api/appearance", a.appearance)
 	mux.HandleFunc("POST /api/avatar", a.uploadAvatar)
@@ -390,18 +393,33 @@ func (a *App) session(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) state(w http.ResponseWriter, r *http.Request) {
+	v, status := a.currentView(r, cleanCode(r.URL.Query().Get("code")), nil)
+	if status == 503 {
+		apiError(w, 503, "Storage unavailable; operator restart required.")
+		return
+	}
+	if status == 404 {
+		apiError(w, 404, "Match not found.")
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+// Register and snapshot under the same lock. Published databases are immutable,
+// so encoding and network I/O can run after releasing the lock.
+func (a *App) currentView(r *http.Request, code string, subscribe chan struct{}) (View, int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
 	if a.unavailable || a.tickAt(now) != nil {
-		apiError(w, 503, "Storage unavailable; operator restart required.")
-		return
+		return View{}, 503
 	}
-	code := cleanCode(r.URL.Query().Get("code"))
 	m := a.db.Matches[code]
 	if m == nil {
-		apiError(w, 404, "Match not found.")
-		return
+		return View{}, 404
+	}
+	if subscribe != nil {
+		a.streams[subscribe] = code
 	}
 	playerID := ""
 	if id, ok := a.identity(r, code); ok {
@@ -409,7 +427,7 @@ func (a *App) state(w http.ResponseWriter, r *http.Request) {
 	}
 	v := m.view(playerID, now)
 	v.CanSkipDay = a.debugNextDay && playerID != "" && playerID == m.HostID && m.Status == "active"
-	writeJSON(w, 200, v)
+	return v, 200
 }
 
 func (a *App) create(w http.ResponseWriter, r *http.Request) {

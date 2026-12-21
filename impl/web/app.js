@@ -9,9 +9,12 @@
   let selection = null; // A tank ID follows that tank as it moves; cells retain coordinates.
   let pendingOrder = null; // Retained verbatim until a definitive server response.
   let busy = false;
-  let fetching = false;
-  let generation = 0;
-  let pollTimer;
+  let stream = null;
+  let retryTimer, watchdog;
+  let reconnectDelay = 1000;
+  let liveGeneration = 0;
+  let lastSignal = 0;
+  let stopped = true;
   let boundaryAt = null;
   let remainingAt = null;
   let snapshotAt = 0;
@@ -378,7 +381,6 @@
         await api(`/api/avatar?${new URLSearchParams({code, color: draft.color})}`, blob);
       } else await api("/api/appearance", {code, color: draft.color, icon: draft.icon});
       dialog.close();
-      await refresh();
       notice("Appearance saved for this match.");
     } catch (error) { appearanceError(error.message); }
     finally {
@@ -533,48 +535,146 @@
     renderCountdown();
   }
 
-  async function refresh() {
-    if (!code || fetching) return;
-    const requestedCode = code;
-    const requestedGeneration = generation;
-    fetching = true;
-    try {
-      const data = await api(`/api/state?code=${encodeURIComponent(requestedCode)}`);
-      if (requestedGeneration !== generation) return;
-      if (!Array.isArray(data.players) || typeof data.status !== "string") throw new APIError("Incomplete match data.", 200, false);
+  function applyState(data, full) {
+    if (full) {
+      if (data.code !== code || !Array.isArray(data.players) || !Array.isArray(data.publicEvents) || !Array.isArray(data.privateEvents)) throw new Error("Incomplete snapshot");
+      if (state?.you && state.you.id !== data.you?.id) {
+        pendingOrder = null;
+        selection = null;
+        $("retry-panel").hidden = true;
+        notice("Player access changed. Showing the current permitted view.");
+      }
       state = data;
-      synchronized = true;
-      snapshotAt = Date.now();
+    } else {
+      const {changedPlayers, appendPublic, appendPrivate, ...fields} = data;
+      const next = {...state, ...fields};
+      if (changedPlayers) {
+        next.players = state.players.slice();
+        for (const player of changedPlayers) {
+          const index = next.players.findIndex(p => p.id === player.id);
+          if (index < 0) throw new Error("Unknown player");
+          next.players[index] = player;
+        }
+      }
+      for (const [key, events] of [["publicEvents", appendPublic], ["privateEvents", appendPrivate]]) {
+        if (!events) continue;
+        if (events.some((event, i) => event.id !== state[key].length + i + 1)) throw new Error("History gap");
+        next[key] = state[key].concat(events);
+      }
+      state = next;
+    }
+    if (full || "nextBoundary" in data) {
       snapshotMonotonic = performance.now();
       const boundary = typeof data.nextBoundary === "string" ? Date.parse(data.nextBoundary) : NaN;
       boundaryAt = Number.isFinite(boundary) ? boundary : null;
       remainingAt = typeof data.remainingSeconds === "number" && Number.isFinite(data.remainingSeconds) ? Math.max(0, data.remainingSeconds) : null;
-      connection("Connected", "online");
-      $("last-updated").textContent = `Updated ${new Date(snapshotAt).toLocaleTimeString()}`;
-      renderState();
-    } catch (error) {
-      if (requestedGeneration !== generation) return;
-      synchronized = false;
-      if (error.status === 404) {
-        clearInterval(pollTimer);
-        if (!state) return false;
-        connection("Match unavailable", "offline");
-        $("last-updated").textContent = "Match no longer available.";
-        notice("This match no longer exists. Use Back to matches to choose another.", true);
-        renderControls();
-        return;
-      }
-      connection("Connection interrupted", "offline");
-      $("last-updated").textContent = `${error.message} Retrying every 3 seconds.`;
-      $("board-empty").textContent = "Could not load the board. Retrying automatically.";
-      renderControls();
-    } finally { fetching = false; }
+    }
+    synchronized = true;
+    snapshotAt = Date.now();
+    $("last-updated").textContent = `Updated ${new Date(snapshotAt).toLocaleTimeString()}`;
+    renderState();
+    if (["finished", "cancelled"].includes(state.status)) {
+      stopStream();
+      connection("Match ended", "online");
+    }
   }
 
-  function schedulePoll() {
-    clearInterval(pollTimer);
-    // Fixed cadence; refresh skips overlapping requests rather than stacking them.
-    pollTimer = setInterval(refresh, 3000);
+  function stopStream() {
+    stopped = true;
+    liveGeneration++;
+    stream?.close();
+    stream = null;
+    clearTimeout(watchdog);
+    clearTimeout(retryTimer);
+  }
+
+  // Resolve the initial lookup before navigating. Every reconnection starts
+  // with an authoritative snapshot, never a patch against a stale baseline.
+  function connectLive() {
+    stopStream();
+    stopped = false;
+    const generation = liveGeneration;
+    const query = `?code=${encodeURIComponent(code)}`;
+    let ready = false;
+    synchronized = false;
+    renderControls();
+    return new Promise(resolve => {
+      function missing() {
+        stopStream();
+        synchronized = false;
+        if (state) {
+          connection("Match unavailable", "offline");
+          $("last-updated").textContent = "Match no longer available.";
+          notice("This match no longer exists. Use Back to matches to choose another.", true);
+          renderControls();
+        }
+        resolve(false);
+      }
+      function disconnected() {
+        if (generation !== liveGeneration) return;
+        stream?.close();
+        stream = null;
+        clearTimeout(watchdog);
+        synchronized = false;
+        connection("Reconnecting…", "offline");
+        $("last-updated").textContent = "Updates interrupted. Reconnecting automatically…";
+        renderControls();
+        retryTimer = setTimeout(connectLive, reconnectDelay);
+        reconnectDelay = Math.min(30000, reconnectDelay * 2);
+        resolve(true);
+      }
+      async function fallback() {
+        try {
+          const data = await api(`/api/state${query}`);
+          if (generation !== liveGeneration) return;
+          applyState(data, true);
+          if (!stopped) {
+            connection("Live stream unavailable · snapshot mode", "online");
+            retryTimer = setTimeout(connectLive, 5000);
+          }
+          resolve(true);
+        } catch (error) {
+          if (generation !== liveGeneration) return;
+          if (error.status === 404) missing(); else disconnected();
+        }
+      }
+      if (!window.EventSource) return void fallback();
+      const source = stream = new EventSource(`/api/events${query}`);
+      function failed() {
+        if (source !== stream) return;
+        if (ready) return disconnected();
+        source.close();
+        stream = null;
+        clearTimeout(watchdog);
+        fallback();
+      }
+      function signal() {
+        lastSignal = Date.now();
+        clearTimeout(watchdog);
+        watchdog = setTimeout(failed, ready ? 75000 : 12000);
+      }
+      source.onerror = failed;
+      source.addEventListener("unavailable", event => {
+        if (source !== stream) return;
+        if (event.data === "404") missing(); else disconnected();
+      });
+      source.addEventListener("heartbeat", () => { if (source === stream) signal(); });
+      for (const kind of ["snapshot", "update"]) {
+        source.addEventListener(kind, event => {
+          if (source !== stream) return;
+          try {
+            if (!ready && kind !== "snapshot") throw new Error("Snapshot required");
+            ready = true;
+            signal();
+            connection("Live", "online");
+            applyState(JSON.parse(event.data), kind === "snapshot");
+            reconnectDelay = 1000;
+            resolve(true);
+          } catch { disconnected(); }
+        });
+      }
+      signal();
+    });
   }
 
   async function enterMatch(nextCode) {
@@ -583,8 +683,7 @@
       notice("Enter a 12-character match code using 0–9 and A–F.", true);
       return false;
     }
-    clearInterval(pollTimer);
-    generation++;
+    reconnectDelay = 1000;
     code = normalized;
     state = null;
     selection = null;
@@ -614,7 +713,7 @@
     connection("Connecting", "");
     renderControls();
     // Only navigate after the first lookup. A missing game is not an outage.
-    if (await refresh() === false) {
+    if (!await connectLive()) {
       code = "";
       connection(session ? "Signed in" : "Not signed in", "online");
       notice("Match not found. Check your match code.", true);
@@ -623,7 +722,6 @@
     history.replaceState(null, "", `/?match=${encodeURIComponent(code)}`);
     $("entry-view").hidden = true;
     $("game-view").hidden = false;
-    schedulePoll();
     return true;
   }
 
@@ -678,12 +776,11 @@
       if (typeof data.ok !== "boolean") throw new APIError("Order response is incomplete; its result is uncertain.", 200, false);
       pendingOrder = null;
       notice(typeof data.message === "string" ? data.message : data.ok ? "Order confirmed." : "Order rejected.", !data.ok);
-      await refresh();
     } catch (error) {
       if (error.definitive) {
         pendingOrder = null;
         notice(error.message, true);
-        await refresh();
+        if (error.status === 401 && !stopped) connectLive();
       } else {
         $("retry-message").textContent = `${error.message} This ${order.kind} order may already have been applied. Retry to retrieve its result safely.`;
         notice("Action result uncertain. Use “Retry same action”.", true);
@@ -732,8 +829,7 @@
         if (typeof data.ok !== "boolean") throw new APIError("Management result is uncertain. Check the latest state before trying again.", 200, false);
         notice(data.message || (data.ok ? "Match updated." : "Request rejected."), !data.ok);
         if (data.ok && kind === "leave") location.replace("/");
-        else await refresh();
-      } catch (error) { notice(`${error.message} Check the latest state before repeating a management request.`, true); await refresh(); }
+      } catch (error) { notice(`${error.message} Check the latest state before repeating a management request.`, true); if (!stopped) connectLive(); }
       finally { setBusy(false); }
     });
   }
@@ -785,7 +881,12 @@
   window.addEventListener("beforeunload", (event) => {
     if (pendingOrder || $("codes-dialog").open) { event.preventDefault(); event.returnValue = ""; }
   });
-  window.addEventListener("online", () => { if (code) refresh(); });
+  window.addEventListener("pagehide", stopStream);
+  window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+  window.addEventListener("online", () => { if (!stopped && !busy) connectLive(); });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !stopped && !busy && Date.now() - lastSignal > 60000) connectLive();
+  });
   setInterval(renderCountdown, 1000);
 
   let mode = "login";
