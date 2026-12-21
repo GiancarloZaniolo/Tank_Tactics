@@ -1,6 +1,7 @@
 # Local notes and reference material.
 /todo.md
 /transcript.txt
+/transcripts/
 
 # Editor settings are local; shared tasks are part of the project.
 /.vscode/*
@@ -16,4 +17,8 @@
 /impl/tmp/
 *.key
 state.enc.json
+state.enc.json.migrated
+state.sqlite3
+state.sqlite3-*
+.sqlite-init-*
 server.lock

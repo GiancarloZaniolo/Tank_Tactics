@@ -1,4 +1,4 @@
-# Tank Tactics — Prototype Rules, Version 1
+# Tank Tactics — Prototype Rules, Version 2
 
 ## 1. Scope and authority
 
@@ -8,6 +8,7 @@ Sources:
 
 - [Ludii adaptation](https://ludii.games/details.php?keyword=Tank%20Tactics).
 - [Talk transcript](transcript.txt), especially the explanations around 4:19–7:20.
+- Alliance game accounts: [Part 1](transcripts/troll1.txt), [Part 2](transcripts/troll2.txt), [Part 3](transcripts/troll3.txt).
 
 The sources leave details unspecified and differ on daily versus turn-based play. Every rule below is normative for this prototype. In particular, board size, distance, upgrade cost, visibility, timing, resignations, and concurrency rules are explicit design choices. If a source conflicts with this document, this document governs this version.
 
@@ -15,7 +16,7 @@ The server knows the full state. Privacy means information is withheld from othe
 
 ## 2. Objective and participants
 
-- A match starts with 2–32 players.
+- A match starts with 2–32 players, limited to one player per board cell.
 - Each player controls exactly one named tank. The association between player and tank is public and remains fixed.
 - The last living tank wins. There are no team victories or shared victories.
 - A player whose tank is eliminated cannot return to play or perform further tank actions, but can vote once eligible for the jury.
@@ -28,13 +29,13 @@ The server knows the full state. Privacy means information is withheld from othe
 
 The host creates a lobby and invites players. Players can join or leave before the match starts. No game actions, jury votes, or daily income occur in the lobby.
 
+Each player receives a default icon and color. In the lobby, players may change their own icon, upload a picture, and customize their marker color. Appearances are public within the match, may be duplicated, and lock when the match starts. They never affect gameplay.
+
 To start, the host fixes the roster and starts the match immediately. The start instant is the server time at which this atomic operation takes effect; scheduling a future start is not part of this version. Players cannot join afterward, and rules cannot be changed during the match.
 
 ### 3.2 Board
 
-For a starting roster of N players, the board is a square with side length:
-
-    S = 2 × ceil(sqrt(N)) + 1
+The host chooses a square board of side S when starting the match, from 5 to 30 cells. The lobby recommends the nearest integer to 15 × √(N / 14), using at least two players for N. This approximates the recorded game's density of 14 players on 225 cells. The host may override the recommendation. A draft size does not restrict joining. If the board cannot fit the current roster, start fails without locking either setting or assigning positions.
 
 Cells have integer coordinates (x, y), with 0 <= x < S and 0 <= y < S. The origin is the upper-left cell; x increases rightward and y increases downward.
 
@@ -49,11 +50,11 @@ Every tank starts with:
 | Attribute | Initial value |
 | --- | --- |
 | Health | 3 |
-| Action points (AP) | 1 |
+| Action points (AP) | 0 |
 | Shooting/transfer range | 3 |
 | Status | Living |
 
-The initial AP is the day-0 income. There is no additional income at the start instant.
+Day 0 is a preparation period. Players can see positions and negotiate, but cannot afford movement, attacks, transfers or upgrades until the first active payout. Resignation remains available.
 
 ### 3.4 Match states
 
@@ -72,11 +73,7 @@ A match is in exactly one state: lobby, active, paused, finished, or cancelled.
 
 There are no player turns. Living players can act whenever the match is active and they can afford a legal action.
 
-Game days follow elapsed wall-clock time since the start instant, including time spent paused. Day d is the half-open interval, relative to that instant:
-
-    [d × 24 hours, (d + 1) × 24 hours)
-
-Day numbering starts at 0. Daily boundaries occur at fixed 24-hour intervals from the start instant and never shift. The server clock is authoritative; client clocks are informational only.
+The host chooses a daily UTC rollover time when starting the match (default 22:00). Day 1 starts at the first occurrence strictly after match start, even if the match starts exactly at the chosen time. Later days start every 24 hours, including while paused. The server clock is authoritative. Existing matches without a configured rollover retain their original schedule.
 
 AP accumulate without a gameplay cap, expire only on elimination or match termination, and cannot be borrowed. All AP amounts are nonnegative integers. Implementations must not allow arithmetic overflow; they must use exact integer arithmetic with sufficient capacity.
 
@@ -85,7 +82,7 @@ AP accumulate without a gameplay cap, expire only on elimination or match termin
 Before processing a new request at or after a daily boundary, the server accounts for every elapsed boundary in chronological order. If the match was paused at a boundary, the day advances, but the boundary grants no AP and does not close, replace, or change eligibility for the open ballot. Skipped grants are never made up. If the match was active at a boundary, apply one atomic transition:
 
 1. Close the open jury ballot, even if it began more than one day earlier.
-2. Give each qualifying living tank 1 bonus AP under the jury rules.
+2. Give each living tank 1 bonus AP per complete group of three jury votes.
 3. Give every living tank 1 daily AP.
 4. Open the new day's ballot with a fresh set of eligible jurors and no selections.
 
@@ -142,9 +139,9 @@ Except for resignation, the acting tank must be living and have the listed AP av
 - Self-targeting is invalid.
 - Shots always hit. There is no accuracy roll, armor, retaliation, cooldown, projectile travel time, or extra damage.
 - If health becomes 0, apply elimination immediately as part of this action.
-- A nonlethal shot updates the target's publicly visible health but does not create a public activity entry or identify the attacker. The target receives a private damage notification without attacker identity. The attacker receives a private success confirmation.
+- A nonlethal shot changes no public state. The target receives a private damage notification without attacker identity. The attacker receives a private success confirmation.
 - A lethal shot publicly identifies the eliminated tank and the tank that delivered this shot. Earlier attackers are not disclosed.
-- The attacker's confirmation does not include remaining health; they can see it in the same public match state as everyone else.
+- Only the target can see its remaining health, not the attacker, host or spectators.
 
 ### 6.3 Transfer one AP
 
@@ -161,7 +158,7 @@ Except for resignation, the acting tank must be living and have the listed AP av
 
 - Cost: 2 AP.
 - Deduct 2 AP and increase the acting tank's range by exactly 1.
-- Maximum range is 2 × (S - 1), the greatest Manhattan distance between any two board cells. Attempting to upgrade at that maximum is invalid and costs nothing.
+- Maximum range is 5 on every board. Attempting to upgrade at that maximum is invalid and costs nothing.
 - The upgrade and new range are private to the owner.
 - An upgrade affects both shooting and transfers immediately. It never affects movement.
 
@@ -197,7 +194,7 @@ There is no automatic inactivity elimination, time limit, tie-breaker, or stalem
 
 ### 8.1 Eligibility
 
-When a ballot opens, every already-eliminated player is eligible to vote on it. Eligibility is fixed for that ballot, even if it spans multiple game days. A player eliminated during an open ballot first becomes eligible on the next ballot, which opens at the next boundary processed while active. The initial ballot opens on day 0 with no eligible jurors. Resigning and being eliminated by a shot confer the same jury rights.
+The initial ballot opens on day 0 with no jurors. Every eliminated player immediately joins the current ballot with no selection, unless the match ends. This applies equally to resignation and lethal shots. Existing votes are unaffected. All eliminated players remain eligible for subsequent ballots.
 
 ### 8.2 Voting
 
@@ -208,13 +205,13 @@ When a ballot opens, every already-eliminated player is eligible to vote on it. 
 
 ### 8.3 Awards and visibility
 
-- At the boundary closing a ballot, each still-living tank selected by at least three distinct eligible jurors receives exactly 1 bonus AP. Six votes still earn only 1 AP. Multiple tanks may qualify, and no tank qualifies with fewer than three eligible jurors.
+- At ballot close, each still-living tank receives 1 bonus AP for every complete group of three distinct votes. Multiple tanks may qualify. Remainders are discarded.
 - The bonus is available immediately after the boundary, along with normal daily income. Selections never carry over.
 - Every juror eligible for the current ballot can see the identity and current selection of every eligible juror, including who has no selection. Accepted submissions, replacements, and withdrawals are reflected in this view without waiting for the ballot to close.
 - The current ballot remains visible to eligible jurors while paused. Existing selections survive skipped boundaries, and eligible jurors can change them again after resumption. Skipped boundaries do not close a ballot or add activity entries.
 - Only current jurors may see jury history during an active or paused match, including ballots from before they joined. Each closed ballot with jurors records the opening and closing days, eligible jurors, final selections (including abstentions and eliminated targets), and actual awards. Intermediate changes, discarded ballots and ballots without jurors are not recorded. No ballot history is shown after the match ends.
 - Jury activity groups each ballot's selections by recipient and lists the jurors who voted for them. Abstentions are omitted. A target eliminated before close is marked as eliminated and receives no award. Later eliminations do not change earlier results.
-- Each recipient is privately notified of their 1 bonus AP, without vote counts or voter identities. No public event announces any vote, tally, or award.
+- Each recipient is privately notified of the total bonus AP, without vote counts or voter identities. No public event announces any vote, tally, or award.
 
 ## 9. Information and fog of war
 
@@ -228,7 +225,7 @@ Fog of war hides resources and action attribution, not locations. No client rece
 | Match status, game day, next boundary | Yes | Yes | — |
 | Final attacker for an elimination by shot | Yes | Yes | — |
 | Current AP balance | No | Tank owner | Full state |
-| Current health | Yes | Yes | — |
+| Current health | No | Tank owner | Full state |
 | Current range and upgrades | No | Tank owner | Full state |
 | Nonlethal damage event | No | Target sees damage; attacker sees their own successful shot | Full attribution |
 | Transfer | No | Sender and recipient see identities and amount | Full event |
@@ -273,9 +270,9 @@ These cases are normative examples; they do not add exceptions to the rules.
 6. **Concurrent AP use:** A has 1 AP and submits a move and a shot. Whichever request is processed first may succeed; the other fails for insufficient AP unless an intervening income or transfer supplies another point.
 7. **Concurrent lethal shots:** C has 1 health. A's shot is processed first and eliminates C. B's later shot at C fails without spending AP. If A's shot finishes the match, B's request instead fails because the match is finished.
 8. **Retry:** An accepted transfer is retried with the same request identifier and payload. The original confirmation is returned and no additional AP moves.
-9. **Daily boundary:** A living tank with 0 AP immediately before the first boundary has 1 AP immediately after that boundary. Day 0 has no jurors, and reconnecting or retrying does not grant another point.
-10. **Jury threshold:** Three eligible jurors select A and six select B. If both tanks remain living at close, each receives 1 bonus AP and 1 normal daily AP.
-11. **New juror:** C is eliminated during day 2. If the match is active at the starts of days 3 and 4, C can first vote on the day-3 ballot, which closes at the start of day 4. A new request targeting that ballot at the day-4 boundary is rejected.
+9. **Daily boundary:** A living tank with 0 AP and no jury award has 1 AP immediately after the first active boundary. Reconnecting or retrying does not grant another point.
+10. **Jury threshold:** Three eligible jurors select A and six select B. If both tanks remain living at close, A gains 2 AP and B gains 3 AP including daily income.
+11. **New juror:** C is eliminated during day 2. C can immediately vote on the open ballot. If it closes at the start of day 3, a new request targeting that ballot at the day-3 boundary is rejected.
 12. **Pause:** The host pauses two hours before the day-1 boundary and resumes ten hours later. Day 1 begins on schedule during the pause, but no AP are granted and the day-0 ballot stays open. If still active at the day-2 boundary (16 hours after resuming), the match closes that ballot, grants any qualifying jury bonuses and one normal daily AP per living tank, and opens the day-2 ballot. There is no make-up AP for day 1.
 13. **Resignation:** With three living tanks, A resigns and its points disappear. With two living tanks, A resigning immediately makes the other tank the winner.
 14. **Private range:** Observers see A stay in place while A upgrades. They receive no upgrade event or new range. A later legal long-distance action may nevertheless imply a range increase.
