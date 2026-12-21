@@ -200,6 +200,7 @@
 
   function renderJury() {
     const ballot = state?.jury;
+    renderHistory(ballot);
     const select = $("jury-target");
     $("jury-panel").hidden = !ballot;
     if (!ballot) {
@@ -211,17 +212,13 @@
     const byID = new Map(players().map((p) => [p.id, p]));
     const options = players().filter((p) => p.alive).map((p) => [p.id, p.name]);
     const ownVote = ballot.votes.find((v) => v.jurorId === ownPlayer()?.id)?.targetId || "";
-    const rowData = ballot.votes.map(({ jurorId, targetId }) => {
-      const juror = byID.get(jurorId);
-      const selected = byID.get(targetId);
-      return [juror?.name || "Juror", selected ? `${selected.name}${selected.alive ? "" : " (eliminated)"}` : "No selection"];
-    });
-    const rowsKey = JSON.stringify(rowData);
+    const rowsKey = JSON.stringify(ballot.votes);
     if (juryRows !== rowsKey) {
       juryRows = rowsKey;
-      $("jury-votes").replaceChildren(...rowData.map(([name, detail]) => {
+      $("jury-votes").replaceChildren(...ballot.votes.map(({jurorId, targetId}) => {
         const row = document.createElement("li");
-        row.textContent = `${name}: ${detail}`;
+        const target = byID.get(targetId);
+        row.append(juryName(byID.get(jurorId)), " → ", target ? juryName(target, target.alive ? "" : " (eliminated)") : "No selection");
         return row;
       }));
     }
@@ -241,6 +238,96 @@
     select.disabled = !canVote();
     $("vote-button").disabled = !canVote() || !select.value || select.value === ownVote;
     $("withdraw-button").disabled = !canVote() || !ownVote;
+  }
+
+  const juryEvents = $("jury-events");
+  let displayedBallot = null;
+  let olderBallots = 0;
+
+  function juryName(player, suffix = "") {
+    const name = document.createElement("span");
+    name.className = "jury-name";
+    const icon = document.createElement("span");
+    icon.setAttribute("aria-hidden", "true");
+    paintIcon(icon, player.appearance);
+    const text = document.createElement("span");
+    text.textContent = player.name + suffix;
+    name.append(icon, text);
+    return name;
+  }
+
+  function ballotEntry({day, votes, awards}, live = false) {
+    const entry = document.createElement("li");
+    const label = document.createElement("span");
+    label.className = "ballot-day";
+    label.textContent = `Day ${day}${live ? " · Live" : ""}`;
+    const details = document.createElement("div");
+    const groups = new Map();
+    for (const juror of players()) {
+      const target = votes[juror.id];
+      if (!target) continue;
+      if (!groups.has(target)) groups.set(target, []);
+      groups.get(target).push(juror);
+    }
+    for (const player of players()) {
+      const voters = groups.get(player.id);
+      if (!voters) continue;
+      const line = document.createElement("div");
+      line.className = "vote-group";
+      // A target who had joined this ballot as a juror was already eliminated.
+      // Later eliminations must not affect previously awarded AP.
+      const eliminated = Object.hasOwn(votes, player.id);
+      const bonus = live ? (eliminated ? 0 : Math.floor(voters.length / 3)) : (awards[player.id] ?? 0);
+      const badge = document.createElement("span");
+      badge.className = bonus ? "jury-bonus earned" : "jury-bonus";
+      badge.textContent = `+${bonus} AP ${live ? "projected" : "awarded"}`;
+      const supporters = document.createElement("div");
+      supporters.className = "vote-supporters";
+      supporters.append("Voted by");
+      voters.forEach((voter, i) => supporters.append(juryName(voter, i < voters.length - 1 ? "," : "")));
+      line.append(juryName(player, eliminated ? " (eliminated)" : ""), badge, supporters);
+      details.append(line);
+    }
+    if (!groups.size) details.textContent = live ? "No votes yet." : "No votes cast.";
+    entry.append(label, details);
+    return entry;
+  }
+
+  function loadOlderBallots() {
+    const end = Math.max(0, olderBallots - 30);
+    while (olderBallots > end) {
+      juryEvents.append(ballotEntry(state.juryHistory[--olderBallots]));
+    }
+  }
+
+  juryEvents.addEventListener("scroll", () => {
+    if (juryEvents.scrollHeight - juryEvents.scrollTop - juryEvents.clientHeight < 100) loadOlderBallots();
+  });
+
+  function renderHistory(ballot) {
+    $("jury-history").hidden = !ballot;
+    if (ballot === displayedBallot) return;
+    displayedBallot = ballot;
+    if (!ballot) {
+      juryEvents.replaceChildren();
+      olderBallots = 0;
+      return;
+    }
+    const votes = Object.fromEntries(ballot.votes.map(v => [v.jurorId, v.targetId]));
+    const live = ballotEntry({day: ballot.day, votes}, true);
+    // Closed ballots are immutable. Keep their nodes when a live vote changes.
+    if (juryEvents.firstElementChild) juryEvents.firstElementChild.replaceWith(live);
+    else juryEvents.append(live);
+    const records = state.juryHistory || [];
+    const shown = juryEvents.childElementCount - 1;
+    if (!shown) {
+      olderBallots = records.length;
+      loadOlderBallots();
+    } else {
+      for (let i = olderBallots + shown; i < records.length; i++) {
+        live.after(ballotEntry(records[i]));
+      }
+    }
   }
 
   function paintIcon(node, appearance) {
@@ -569,8 +656,9 @@
       }
       state = data;
     } else {
-      const {changedPlayers, appendPublic, appendPrivate, ...fields} = data;
+      const {changedPlayers, appendPublic, appendPrivate, appendJuryHistory, ...fields} = data;
       const next = {...state, ...fields};
+      if (appendJuryHistory) next.juryHistory = (state.juryHistory || []).concat(appendJuryHistory);
       if (changedPlayers) {
         next.players = state.players.slice();
         for (const player of changedPlayers) {
@@ -1009,7 +1097,7 @@
       $(past ? "past-games" : "games").append(link);
     }
     $("archive").hidden = !$("past-games").childElementCount;
-    if (!$("games").childElementCount) $("games").textContent = "No current games. Create a match or join with a code below.";
+    if (!$("games").childElementCount) $("games").textContent = "No current games. Create a match or join with a code above.";
   }
 
   async function invitation(value) {

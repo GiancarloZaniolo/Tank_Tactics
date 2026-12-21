@@ -211,7 +211,9 @@ When a ballot opens, every already-eliminated player is eligible to vote on it. 
 - At the boundary closing a ballot, each still-living tank selected by at least three distinct eligible jurors receives exactly 1 bonus AP. Six votes still earn only 1 AP. Multiple tanks may qualify, and no tank qualifies with fewer than three eligible jurors.
 - The bonus is available immediately after the boundary, along with normal daily income. Selections never carry over.
 - Every juror eligible for the current ballot can see the identity and current selection of every eligible juror, including who has no selection. Accepted submissions, replacements, and withdrawals are reflected in this view without waiting for the ballot to close.
-- The current ballot remains visible to eligible jurors while paused. Existing selections survive skipped boundaries, and eligible jurors can change them again after resumption. Closed and discarded ballots are not available as vote history. Living players, spectators, and eliminated players not yet eligible for the current ballot cannot see its selections.
+- The current ballot remains visible to eligible jurors while paused. Existing selections survive skipped boundaries, and eligible jurors can change them again after resumption. Skipped boundaries do not close a ballot or add activity entries.
+- Only current jurors may see jury history during an active or paused match, including ballots from before they joined. Each closed ballot with jurors records the opening and closing days, eligible jurors, final selections (including abstentions and eliminated targets), and actual awards. Intermediate changes, discarded ballots and ballots without jurors are not recorded. No ballot history is shown after the match ends.
+- Jury activity groups each ballot's selections by recipient and lists the jurors who voted for them. Abstentions are omitted. A target eliminated before close is marked as eliminated and receives no award. Later eliminations do not change earlier results.
 - Each recipient is privately notified of their 1 bonus AP, without vote counts or voter identities. No public event announces any vote, tally, or award.
 
 ## 9. Information and fog of war
@@ -231,7 +233,8 @@ Fog of war hides resources and action attribution, not locations. No client rece
 | Nonlethal damage event | No | Target sees damage; attacker sees their own successful shot | Full attribution |
 | Transfer | No | Sender and recipient see identities and amount | Full event |
 | Current jury ballot | No | Eligible jurors see every eligible juror's identity and current selection or lack thereof | Full ballot state |
-| Jury award | No | Recipient sees own award | Tallies and awards |
+| Jury history | No | Current jurors see recorded final ballots and awards while active or paused | Recorded ballots and awards |
+| Jury award | No | Recipient sees own award; jurors see historical awards | Tallies and awards |
 | Remaining AP at elimination | No | Former owner may retain their own history | Full history |
 
 Additional requirements:
@@ -276,7 +279,7 @@ These cases are normative examples; they do not add exceptions to the rules.
 12. **Pause:** The host pauses two hours before the day-1 boundary and resumes ten hours later. Day 1 begins on schedule during the pause, but no AP are granted and the day-0 ballot stays open. If still active at the day-2 boundary (16 hours after resuming), the match closes that ballot, grants any qualifying jury bonuses and one normal daily AP per living tank, and opens the day-2 ballot. There is no make-up AP for day 1.
 13. **Resignation:** With three living tanks, A resigns and its points disappear. With two living tanks, A resigning immediately makes the other tank the winner.
 14. **Private range:** Observers see A stay in place while A upgrades. They receive no upgrade event or new range. A later legal long-distance action may nevertheless imply a range increase.
-15. **Jury visibility:** Eligible jurors A and B can both see that A selected C and B has no selection. If A withdraws, both see that A has no selection. Living tank owner C, spectators, and players eliminated that day cannot see the ballot.
+15. **Jury visibility:** Eligible jurors A and B can both see that A selected C and B has no selection. If A withdraws, both see that A has no selection. Living tank owner C and spectators cannot see the ballot or history. Newly eliminated players immediately see both while the match continues.
 
 ## 12. Implementation acceptance checklist
 

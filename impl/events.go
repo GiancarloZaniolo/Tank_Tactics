@@ -111,6 +111,11 @@ func viewEvent(old *View, v View) (string, any) {
 	if !reflect.DeepEqual(old.Jury, v.Jury) {
 		patch["jury"] = v.Jury
 	}
+	if len(v.JuryHistory) > len(old.JuryHistory) {
+		patch["appendJuryHistory"] = v.JuryHistory[len(old.JuryHistory):]
+	} else if len(v.JuryHistory) < len(old.JuryHistory) {
+		patch["juryHistory"] = v.JuryHistory
+	}
 	if old.Status != v.Status || old.Day != v.Day || !reflect.DeepEqual(old.NextBoundary, v.NextBoundary) {
 		patch["status"], patch["day"], patch["preparing"] = v.Status, v.Day, v.Preparing
 		patch["nextBoundary"], patch["remainingSeconds"] = v.NextBoundary, v.RemainingSeconds

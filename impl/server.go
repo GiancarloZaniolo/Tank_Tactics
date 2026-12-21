@@ -159,13 +159,29 @@ func validateDatabase(d Database) error {
 				occupied[key] = true
 			}
 		}
-		if m.Ballot != nil {
-			for juror, target := range m.Ballot.Votes {
+		validVotes := func(ballot Ballot) bool {
+			for juror, target := range ballot.Votes {
 				p := m.player(juror)
 				if p == nil || p.Alive || (target != "" && m.player(target) == nil) {
-					return errors.New("invalid jury selection")
+					return false
 				}
 			}
+			return true
+		}
+		if m.Ballot != nil && !validVotes(*m.Ballot) {
+			return errors.New("invalid jury selection")
+		}
+		var lastClose int64
+		for _, b := range m.JuryHistory {
+			if b.Day < lastClose || b.ClosedDay <= b.Day || b.ClosedDay > m.Day || len(b.Votes) == 0 || !validVotes(b.Ballot) || b.Awards == nil {
+				return errors.New("invalid jury history")
+			}
+			for id, ap := range b.Awards {
+				if _, eliminated := b.Votes[id]; eliminated || !seen[id] || ap < 1 {
+					return errors.New("invalid historical jury award")
+				}
+			}
+			lastClose = b.ClosedDay
 		}
 	}
 	return validateAccounts(d)
@@ -678,8 +694,9 @@ func (a *App) manage(w http.ResponseWriter, r *http.Request) {
 					result = Result{Message: "The day changed. Check the match before skipping again."}
 					break
 				}
-				m.DebugTimeOffset += m.boundary(m.Day + 1).Sub(now)
-				m.advance(now)
+				// Offset the extra day exactly so the next automatic payout stays put.
+				m.DebugTimeOffset += dayLength
+				m.advanceDay(now)
 				emit(&m.PublicEvents, "Host advanced to the next day (debug).", now)
 				result = Result{OK: true, Message: "Advanced to the next day."}
 			}

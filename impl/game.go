@@ -79,6 +79,14 @@ type Ballot struct {
 	Votes map[string]string `json:"votes"`
 }
 
+// ClosedBallot keeps the final roster and choices, not intermediate edits.
+// A target who is also a juror in this ballot was eliminated before close.
+type ClosedBallot struct {
+	Ballot
+	ClosedDay int64          `json:"closedDay"`
+	Awards    map[string]int `json:"awards"`
+}
+
 type Match struct {
 	Settings
 	Code         string  `json:"code"`
@@ -94,6 +102,7 @@ type Match struct {
 	StartedAt       time.Time          `json:"startedAt,omitzero"`
 	DebugTimeOffset time.Duration      `json:"debugTimeOffset,omitempty"`
 	Ballot          *Ballot            `json:"ballot,omitempty"`
+	JuryHistory     []ClosedBallot     `json:"juryHistory,omitempty"`
 	Day             int64              `json:"day"`
 	WinnerID        string             `json:"winnerId"`
 }
@@ -167,18 +176,21 @@ func (m *Match) advance(now time.Time) bool {
 		return true
 	}
 	for m.Day < due {
-		m.Day++
-		boundary := m.boundary(m.Day)
-		m.awardJuryAP(boundary)
-		for _, p := range m.Players {
-			if p.Alive {
-				addAP(p, 1)
-				emit(&p.Events, fmt.Sprintf("Day %d income: +1 AP", m.Day), boundary)
-			}
-		}
-		m.openBallot()
+		m.advanceDay(m.boundary(m.Day + 1))
 	}
 	return true
+}
+
+func (m *Match) advanceDay(at time.Time) {
+	m.Day++
+	m.closeBallot(at)
+	for _, p := range m.Players {
+		if p.Alive {
+			addAP(p, 1)
+			emit(&p.Events, fmt.Sprintf("Day %d income: +1 AP", m.Day), at)
+		}
+	}
+	m.openBallot()
 }
 
 func (m *Match) openBallot() {
@@ -190,10 +202,12 @@ func (m *Match) openBallot() {
 	}
 }
 
-func (m *Match) awardJuryAP(now time.Time) {
-	if m.Ballot == nil {
+func (m *Match) closeBallot(now time.Time) {
+	if m.Ballot == nil || len(m.Ballot.Votes) == 0 {
 		return
 	}
+	// openBallot replaces the entire map; closed votes are immutable.
+	closed := ClosedBallot{Ballot: *m.Ballot, ClosedDay: m.Day, Awards: make(map[string]int)}
 	tallies := make(map[string]int)
 	for _, targetID := range m.Ballot.Votes {
 		if targetID != "" {
@@ -202,10 +216,12 @@ func (m *Match) awardJuryAP(now time.Time) {
 	}
 	for _, p := range m.Players {
 		if bonus := tallies[p.ID] / 3; p.Alive && bonus > 0 {
+			closed.Awards[p.ID] = bonus
 			addAP(p, int64(bonus))
 			emit(&p.Events, fmt.Sprintf("Jury award: +%d AP", bonus), now)
 		}
 	}
+	m.JuryHistory = append(m.JuryHistory, closed)
 }
 
 func (m *Match) start(now time.Time) Result {
@@ -457,6 +473,8 @@ type View struct {
 	WinnerID         string       `json:"winnerId"`
 	Jury             *JuryView    `json:"jury,omitempty"`
 	CanSkipDay       bool         `json:"canSkipDay,omitempty"`
+
+	JuryHistory []ClosedBallot `json:"juryHistory,omitempty"`
 }
 
 type JuryView struct {
@@ -488,6 +506,7 @@ func (m *Match) view(playerID string, now time.Time) View {
 		v.NextBoundary = &next
 		if m.Ballot != nil {
 			if _, eligible := m.Ballot.Votes[playerID]; eligible {
+				v.JuryHistory = m.JuryHistory
 				v.Jury = &JuryView{Day: m.Ballot.Day}
 				for _, p := range m.Players {
 					if target, ok := m.Ballot.Votes[p.ID]; ok {

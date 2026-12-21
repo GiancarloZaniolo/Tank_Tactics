@@ -48,10 +48,6 @@
           <div><h3>Signed-in sessions</h3><div id="sessions"></div><button id="logout-all" class="button quiet">Log out everywhere</button></div>
         </div>
       </section>
-      <section id="dashboard" hidden>
-        <div id="games" class="game-list"></div>
-        <details id="archive" hidden><summary>Previous games</summary><div id="past-games" class="game-list"></div></details>
-      </section>
       <div class="entry-grid">
         <section class="panel entry-card" id="auth-card">
           <div class="button-row"><button class="button quiet" data-mode="login">Sign in</button><button class="button quiet" data-mode="register">Create account</button><button class="text-button" data-mode="recover">Forgot password?</button></div>
@@ -79,6 +75,10 @@
           <p class="muted">No account needed to watch. Only public game information is visible.</p>
         </section>
       </div>
+      <section id="dashboard" hidden>
+        <div id="games" class="game-list"></div>
+        <details id="archive" hidden><summary>Previous games</summary><div id="past-games" class="game-list"></div></details>
+      </section>
     </section>
 
     <dialog class="panel" id="appearance-dialog" aria-labelledby="appearance-title">
@@ -115,7 +115,16 @@
       <div class="status-strip panel"><div><span class="stat-label">Status</span><strong id="match-status">—</strong></div><div><span class="stat-label">Day</span><strong id="match-day">—</strong></div><div><span class="stat-label">Next day</span><strong id="countdown">—</strong></div><div><span class="stat-label">Players alive</span><strong id="alive-count">—</strong></div></div>
       <div id="outcome" class="outcome" role="status" hidden></div>
       <div class="dashboard-grid">
+        <div class="match-column">
         <section class="panel battlefield" aria-labelledby="board-title"><div class="panel-heading"><h2 id="board-title">Board</h2><span id="board-size" class="pill">—</span></div><div class="legend"><span><i class="legend-dot own"></i>You</span><span><i class="legend-dot opponent"></i>Other tank</span><span><i class="legend-dot move"></i>Move · 1 AP</span><span><i class="legend-dot range"></i>Shot and transfer range</span></div><p id="board-help" class="muted board-help">Click a tank or an empty adjacent cell to select it.</p><div id="board-scroll" class="board-scroll"><div id="board" class="board" role="group" aria-label="Board cells" aria-describedby="board-help"></div></div><p id="board-empty" class="empty-state">Waiting for the match to start.</p><div class="board-footer"><span id="selection-text">No target selected</span><span id="last-updated">Not yet updated</span></div></section>
+
+          <section class="panel activity-panel" aria-labelledby="public-title"><div class="panel-heading"><div><h2 id="public-title">Match activity</h2></div></div><ol id="public-events" class="event-list" aria-label="Public activity"></ol><p id="public-empty" class="empty-state">No match activity yet.</p></section>
+          <section id="private-activity" class="panel activity-panel private-activity" aria-labelledby="private-title" hidden><div class="panel-heading"><div><h2 id="private-title">Your activity</h2></div></div><ol id="private-events" class="event-list" aria-label="Private activity"></ol><p id="private-empty" class="empty-state">No private updates yet.</p></section>
+          <section id="jury-history" class="panel activity-panel" aria-labelledby="history-title" hidden>
+            <div class="panel-heading"><h2 id="history-title">Jury activity</h2><span class="pill">JURORS ONLY</span></div>
+            <ol id="jury-events" class="event-list" aria-label="Votes by ballot day, newest first" tabindex="0"></ol>
+          </section>
+        </div>
 
         <aside class="command-column">
           <section class="panel commander-panel" aria-labelledby="commander-title"><h2 id="commander-title">Your tank</h2><p id="identity-label" class="muted">Spectator · public access only</p><div id="private-stats" class="private-stats" hidden><div class="ap-stat"><span class="stat-label">Action points</span><strong id="you-ap">—</strong></div><div><span class="stat-label">Health</span><strong id="you-health">—</strong></div><div><span class="stat-label">Range</span><strong id="you-range">—</strong></div></div><p id="action-hint" class="muted">Join a match to play.</p><div class="action-grid"><button id="move-button" class="button secondary" type="button" disabled>Move <small>1 AP</small></button><button id="shoot-button" class="button danger" type="button" disabled>Shoot <small>1 AP</small></button><button id="transfer-button" class="button secondary" type="button" disabled>Transfer <small>1 AP</small></button><button id="upgrade-button" class="button primary" type="button" disabled>Upgrade range <small>2 AP</small></button></div><button id="resign-button" class="text-button danger-text" type="button" disabled>Resign</button><div id="retry-panel" class="retry-panel" role="alert" hidden><p id="retry-message"></p><button id="retry-button" class="button primary" type="button">Retry same action</button><p class="muted">Retrying will not submit a new action.</p></div></section>
@@ -151,9 +160,6 @@
           </section>
           <section class="panel roster-panel" aria-labelledby="roster-title"><div class="panel-heading"><h2 id="roster-title">Players</h2><span id="roster-count" class="pill">0</span></div><ul id="roster" class="roster"></ul><h3 id="eliminated-title" class="eliminated-title" hidden>Eliminated</h3><ul id="eliminated-roster" class="roster eliminated"></ul></section>
         </aside>
-
-        <section class="panel activity-panel" aria-labelledby="public-title"><div class="panel-heading"><div><h2 id="public-title">Match activity</h2></div></div><ol id="public-events" class="event-list" aria-label="Public activity"></ol><p id="public-empty" class="empty-state">No match activity yet.</p></section>
-        <section id="private-activity" class="panel activity-panel private-activity" aria-labelledby="private-title" hidden><div class="panel-heading"><div><h2 id="private-title">Your activity</h2></div></div><ol id="private-events" class="event-list" aria-label="Private activity"></ol><p id="private-empty" class="empty-state">No private updates yet.</p></section>
       </div>
     </section>
   </main>

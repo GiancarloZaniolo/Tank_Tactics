@@ -29,6 +29,7 @@ Once at least two players join, the host can start the match. Select an empty ad
 - Host start/pause/resume/cancel controls; lobby leaving transfers hosting to the next joined player if needed.
 - Paused boundaries grant no AP and preserve the open ballot and its votes. Resuming neither shifts the schedule nor makes up missed grants. Recovery after a service outage processes elapsed boundaries according to match status.
 - Eliminated players join the jury when the next ballot opens. Eligible jurors see one another’s current selections and can change or withdraw their own. At ballot close, each living tank with at least three votes gets 1 private bonus AP. Living players and spectators cannot see the ballot. Terminal matches never reveal secrets.
+- **Jury activity** is available only to current jurors during active or paused matches. Each entry lists the recipients and who voted for them. The live ballot appears first, followed by completed ballots in reverse chronological order. Scroll down to load older ballots. Previously discarded ballots cannot be reconstructed.
 
 Each action is ordered under one server mutex, validated against current state, persisted, and only then published in memory. Each gameplay request has an idempotency identifier. Successful **and failed** receipts survive restarts; retrying returns the original result even after elimination. A different payload cannot reuse an identifier. The browser offers an explicit same-request retry after uncertain network failures; a reload loses the browser's pending order, so resolve uncertain orders before reloading.
 
@@ -44,7 +45,7 @@ The full history and filtered player notifications are persisted together. Polli
 | `-secure-cookies` | false | Secure-only cookies and HTTPS origin checks |
 | `-debug-next-day` | false | Local testing only: lets the host advance an active match by one day immediately |
 
-With `-debug-next-day`, the host's **Skip to next day (debug)** button closes the ballot, grants daily AP and any qualifying jury bonuses, and opens the next ballot. The test match's next automatic boundary is 24 hours after the skip. The change is saved with the match. Use a disposable data directory and do not expose this mode through a reverse proxy. Restart without the flag to remove the button.
+With `-debug-next-day`, the host's **Skip to next day (debug)** button closes the ballot, grants daily AP and any qualifying jury bonuses, and opens the next ballot. Skipping advances the day counter without changing the countdown to the next automatic payout. The change is saved with the match. Use a disposable data directory and do not expose this mode through a reverse proxy. Restart without the flag to remove the button.
 
 For remote play, put the server behind a TLS reverse proxy and enable `-secure-cookies`. Configure the proxy to preserve the external Host header, and do not expose the backend HTTP port publicly. The backend should bind to localhost when the proxy runs on the same machine. No TLS termination is built in. HTTPS also enables the browser's random UUID and clipboard APIs.
 

@@ -172,9 +172,10 @@ func (r *replica) converge(t *testing.T, want View) {
 	for r.view.Status != want.Status {
 		frame := r.stream.read(t, "update")
 		var patch struct {
-			ChangedPlayers []PublicTank `json:"changedPlayers"`
-			AppendPublic   []Event      `json:"appendPublic"`
-			AppendPrivate  []Event      `json:"appendPrivate"`
+			ChangedPlayers    []PublicTank   `json:"changedPlayers"`
+			AppendPublic      []Event        `json:"appendPublic"`
+			AppendPrivate     []Event        `json:"appendPrivate"`
+			AppendJuryHistory []ClosedBallot `json:"appendJuryHistory"`
 			*View
 		}
 		patch.View = &r.view
@@ -193,7 +194,8 @@ func (r *replica) converge(t *testing.T, want View) {
 		}
 		r.view.PublicEvents = append(r.view.PublicEvents, patch.AppendPublic...)
 		r.view.PrivateEvents = append(r.view.PrivateEvents, patch.AppendPrivate...)
-		if want.You == nil && (r.view.You != nil || len(r.view.PrivateEvents) != 0) || want.Jury == nil && r.view.Jury != nil {
+		r.view.JuryHistory = append(r.view.JuryHistory, patch.AppendJuryHistory...)
+		if want.You == nil && (r.view.You != nil || len(r.view.PrivateEvents) != 0) || want.Jury == nil && (r.view.Jury != nil || len(r.view.JuryHistory) != 0) {
 			t.Fatal("unauthorized private frame")
 		}
 		if len(r.view.PrivateEvents) > len(want.PrivateEvents) || !reflect.DeepEqual(r.view.PrivateEvents, want.PrivateEvents[:len(r.view.PrivateEvents)]) {

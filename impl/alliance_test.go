@@ -142,4 +142,29 @@ func TestImmediateJuryAndStacking(t *testing.T) {
 	if a.Events[0].Text != "Jury award: +2 AP" {
 		t.Fatal("incorrect private award")
 	}
+	if h := m.JuryHistory; len(h) != 1 || h[0].Awards[a.ID] != 2 || h[0].Awards[b.ID] != 1 {
+		t.Fatal("multiple recipients or stacked awards missing from history")
+	}
+}
+
+func TestJuryHistoryFreezesEligibilityAtClose(t *testing.T) {
+	m := engineMatch(engineTank("A", 0, 0, "0"), engineTank("B", 1, 0, "0"),
+		engineTank("C", 2, 0, "0"), engineTank("D", 3, 0, "0"), engineTank("E", 4, 0, "0"))
+	engineAccept(t, m, "A", Order{ID: "exit", Kind: "resign"})
+	engineAccept(t, m, "A", Order{ID: "vote", Kind: "vote", TargetID: "B"})
+	engineAccept(t, m, "B", Order{ID: "exit", Kind: "resign"})
+	m.advance(engineTestEpoch.Add(dayLength))
+	engineAccept(t, m, "C", Order{ID: "exit", Kind: "resign"})
+	v := m.view("C", engineTestEpoch.Add(dayLength))
+	if len(v.JuryHistory) != 1 || len(v.JuryHistory[0].Awards) != 0 {
+		t.Fatal("missing history or invalid bonus")
+	}
+	votes := v.JuryHistory[0].Votes
+	if target, ok := votes["B"]; !ok || target != "" || votes["A"] != "B" || len(votes) != 2 {
+		t.Fatal("expected eliminated target, abstention and no retroactive eligibility")
+	}
+	m.eliminate(m.player("D"), nil, engineTestEpoch.Add(dayLength))
+	if finished := m.view("C", engineTestEpoch.Add(dayLength)); finished.JuryHistory != nil || finished.Jury != nil {
+		t.Fatal("terminal view leaked the jury history")
+	}
 }

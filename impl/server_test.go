@@ -410,6 +410,7 @@ func TestDebugSkipDay(t *testing.T) {
 		t.Fatal("debug skip worked while paused")
 	}
 	manage(host, "resume", 0)
+	next := a.db.Matches[code].boundary(1)
 	if w := manage(host, "skip-day", 0); !strings.Contains(w.Body.String(), `"ok":true`) {
 		t.Fatal(w.Body.String())
 	}
@@ -421,8 +422,20 @@ func TestDebugSkipDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := reloaded.db.Matches[code]
-	if m.Day != 1 || m.Ballot.Day != 1 || m.player(aid).AP != "1" || !m.boundary(2).Equal(now.Add(dayLength)) {
+	if m.Day != 1 || m.Ballot.Day != 1 || m.player(aid).AP != "1" || !m.boundary(2).Equal(next) {
 		t.Fatalf("skip did not persist exactly one boundary: %+v", m)
+	}
+	if events := m.player(aid).Events; len(events) == 0 || !events[len(events)-1].Time.Equal(now) {
+		t.Fatal("debug income should be timestamped at the skip")
+	}
+	now = now.Add(17 * time.Minute)
+	manage(host, "skip-day", 1)
+	m = a.db.Matches[code]
+	if m.Day != 2 || !m.boundary(3).Equal(next) || m.advance(next.Add(-time.Second)) {
+		t.Fatal("repeated skip shifted the countdown")
+	}
+	if !m.advance(next) || m.Day != 3 || m.player(aid).AP != "3" || m.advance(next) {
+		t.Fatal("scheduled payout did not run exactly once at the original time")
 	}
 }
 
@@ -486,7 +499,11 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 	}
 	order(jurors[0], Order{ID: "paused", Kind: "vote", BallotDay: 1, TargetID: aid}, false)
 	manage("resume", true)
+	order(jurors[0], Order{ID: "before-resign", Kind: "vote", BallotDay: 1, TargetID: "late"}, true)
 	order(jurors[4], Order{ID: "resign", Kind: "resign"}, true)
+	if h := view(jurors[4]).JuryHistory; len(h) != 1 || len(h[0].Votes) != 4 {
+		t.Fatal("new juror should see the earlier ballot with its original roster")
+	}
 	order(jurors[4], Order{ID: "immediate", Kind: "vote", BallotDay: 1, TargetID: bid}, true)
 	order(jurors[0], Order{ID: "dead-target", Kind: "vote", BallotDay: 1, TargetID: "late"}, false)
 	vote := Order{ID: "vote", Kind: "vote", BallotDay: 1, TargetID: aid}
@@ -496,7 +513,7 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 		t.Fatal("eligible juror cannot see selections and abstentions")
 	}
 	for _, cookie := range []*http.Cookie{host, bob, nil} {
-		if view(cookie).Jury != nil {
+		if v := view(cookie); v.Jury != nil || v.JuryHistory != nil {
 			t.Fatal("ballot leaked to an ineligible viewer")
 		}
 	}
@@ -532,8 +549,20 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 	if v := view(jurors[4]); v.Jury == nil || v.Jury.Day != 4 || len(v.Jury.Votes) != 5 || v.Jury.Votes[1].TargetID != "" {
 		t.Fatalf("new ballot retained an old vote or missed a juror: %+v", v)
 	}
+	a, err = newApp(store, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.now = func() time.Time { return now }
+	h := view(jurors[4]).JuryHistory
+	if len(h) != 2 || h[1].Day != 1 || h[1].ClosedDay != 4 || h[1].Awards[aid] != 1 || h[1].Votes["J4"] != aid || h[1].Votes["late"] != bid {
+		t.Fatalf("expected final votes and awards after restart, no extra paused ballots: %+v", h)
+	}
+	if view(host).JuryHistory != nil || view(nil).JuryHistory != nil {
+		t.Fatal("closed ballot leaked to living host or spectator")
+	}
 	manage("cancel", true)
-	if view(jurors[0]).Jury != nil || a.db.Matches[code].Ballot != nil {
+	if v := view(jurors[0]); v.Jury != nil || v.JuryHistory != nil || a.db.Matches[code].Ballot != nil || len(a.db.Matches[code].JuryHistory) != 2 {
 		t.Fatal("cancelled ballot was not discarded")
 	}
 }
