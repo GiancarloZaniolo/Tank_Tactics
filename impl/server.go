@@ -83,13 +83,13 @@ func newApp(store SnapshotStore, secure bool) (*App, error) {
 			if err := migrateDatabase(d, a.now()); err != nil {
 				return err
 			}
-			return validateDatabase(*d)
+			return prepareDatabase(*d)
 		}); err != nil {
 			return nil, fmt.Errorf("migrate saved matches: %w", err)
 		}
 		return a, nil
 	}
-	if err := validateDatabase(loaded); err != nil {
+	if err := prepareDatabase(loaded); err != nil {
 		return nil, err
 	}
 	a.db = loaded
@@ -121,6 +121,27 @@ func migrateDatabase(d *Database, now time.Time) error {
 	return nil
 }
 
+// Upgrade older snapshots without resetting running clocks or existing votes.
+func prepareDatabase(d Database) error {
+	if err := validateDatabase(d); err != nil {
+		return err
+	}
+	for _, m := range d.Matches {
+		if m.Status == "lobby" {
+			m.Settings.defaults()
+		}
+		for _, p := range m.Players {
+			p.Range = min(p.Range, maxRange)
+			if !p.Alive && m.Ballot != nil {
+				if _, exists := m.Ballot.Votes[p.ID]; !exists {
+					m.Ballot.Votes[p.ID] = ""
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func validateDatabase(d Database) error {
 	if d.Version != databaseVersion || d.Matches == nil || d.Sessions == nil || d.Recovery == nil {
 		return errors.New("invalid database version or maps")
@@ -144,7 +165,10 @@ func validateDatabase(d Database) error {
 		} else if m.Ballot != nil {
 			return errors.New("unexpected jury ballot")
 		}
-		if m.Status != "lobby" && m.Status != "cancelled" && (m.Size < 5 || m.Size > 13) {
+		if m.Settings != (Settings{}) && (!m.Settings.valid() || (m.Size != 0 && (m.Size != m.BoardSize || len(m.Players) > m.Size*m.Size))) {
+			return errors.New("invalid match settings")
+		}
+		if m.Status != "lobby" && m.Status != "cancelled" && (m.Size < 5 || m.Size > 30) {
 			return errors.New("invalid board size")
 		}
 		seen := map[string]bool{}
@@ -409,10 +433,16 @@ func (a *App) state(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) create(w http.ResponseWriter, r *http.Request) {
 	var q struct {
+		Settings
 		Name      string `json:"name"`
 		MatchName string `json:"matchName"`
 	}
 	if !decode(w, r, &q) {
+		return
+	}
+	q.Settings.defaults()
+	if !q.Settings.valid() {
+		apiError(w, 400, "Board side must be 5–30 and rollover must be HH:MM UTC.")
 		return
 	}
 	name, ok := cleanName(q.Name, 32)
@@ -436,6 +466,7 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 		}
 		id = Identity{Code: code, PlayerID: randomID(16)}
 		m := &Match{Code: code, Name: matchName, HostID: id.PlayerID, Status: "lobby", Receipts: map[string]Receipt{}, Players: []*Tank{{ID: id.PlayerID, Name: name, Alive: true, AP: "0"}}}
+		m.Settings = q.Settings
 		emit(&m.PublicEvents, name+" created the lobby.", a.now())
 		d.Matches[code] = m
 		recovery = randomID(32)
@@ -590,9 +621,11 @@ func (a *App) action(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) manage(w http.ResponseWriter, r *http.Request) {
 	var q struct {
-		Code string `json:"code"`
-		Kind string `json:"kind"`
-		Day  *int64 `json:"day"`
+		Code      string  `json:"code"`
+		Kind      string  `json:"kind"`
+		Day       *int64  `json:"day"`
+		BoardSize *int    `json:"boardSize"`
+		Rollover  *string `json:"rollover"`
 	}
 	if !decode(w, r, &q) {
 		return
@@ -618,7 +651,15 @@ func (a *App) manage(w http.ResponseWriter, r *http.Request) {
 		result = Result{Message: "That management action is not available."}
 		switch q.Kind {
 		case "start":
-			result = m.start(now)
+			settings := m.Settings
+			settings.defaults()
+			if q.BoardSize != nil {
+				settings.BoardSize = *q.BoardSize
+			}
+			if q.Rollover != nil {
+				settings.Rollover = *q.Rollover
+			}
+			result = m.startWithSettings(now, settings)
 		case "pause":
 			if m.Status == "active" {
 				m.Status = "paused"

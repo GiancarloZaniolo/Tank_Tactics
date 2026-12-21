@@ -19,7 +19,12 @@
       <h1 id="entry-title">Matches</h1>
       <div class="entry-grid">
         <section class="panel entry-card"><h2>Create a match</h2>
-          <form id="create-form"><label for="create-name">Player name</label><input id="create-name" name="name" autocomplete="nickname" required maxlength="32"><label for="match-name">Match name</label><input id="match-name" name="matchName" required maxlength="64"><button class="button primary" type="submit">Create match</button></form>
+          <form id="create-form">
+            <label for="create-name">Player name</label><input id="create-name" name="name" autocomplete="nickname" required maxlength="32">
+            <label for="match-name">Match name</label><input id="match-name" name="matchName" required maxlength="64">
+            <small class="muted">Choose board size and daily income time in the lobby.</small>
+            <button class="button primary" type="submit">Create match</button>
+          </form>
         </section>
         <section class="panel entry-card"><h2>Join a match</h2>
           <form id="join-form"><label for="join-code">Match code</label><input id="join-code" name="code" class="code-input" required autocapitalize="characters" spellcheck="false" maxlength="12"><label for="join-name">Player name</label><input id="join-name" name="name" autocomplete="nickname" required maxlength="32"><button class="button secondary" type="submit">Join match</button></form>
@@ -54,7 +59,25 @@
             <select id="jury-target"></select>
             <div class="button-row"><button id="vote-button" class="button primary" type="button">Save vote</button><button id="withdraw-button" class="button secondary" type="button">Withdraw vote</button></div>
           </section>
-          <section id="manage-panel" class="panel" aria-labelledby="manage-title" hidden><h2 id="manage-title">Host controls</h2><p id="manage-hint" class="muted"></p><div class="button-row"><button id="start-button" class="button primary" type="button" hidden>Start match</button><button id="pause-button" class="button secondary" type="button" hidden>Pause</button><button id="resume-button" class="button secondary" type="button" hidden>Resume</button><button id="skip-day-button" class="button secondary" type="button" hidden>Skip to next day (debug)</button><button id="cancel-button" class="button quiet danger-text" type="button" hidden>Cancel match</button><button id="leave-button" class="button quiet" type="button" hidden>Leave lobby</button></div></section>
+          <section id="manage-panel" class="panel" aria-labelledby="manage-title" hidden>
+            <h2 id="manage-title">Host controls</h2>
+            <p id="manage-hint" class="muted"></p>
+            <form id="start-form" hidden>
+              <label for="board-side">Square board · cells per side</label>
+              <input id="board-side" name="boardSize" type="number" min="5" max="30" required>
+              <label for="rollover">Daily income (UTC)</label>
+              <input id="rollover" name="rollover" type="time" required>
+              <small class="muted">Starting locks these settings and the roster. Players start with 0 AP until the first payout.</small>
+              <button id="start-button" class="button primary" type="submit">Start match</button>
+            </form>
+            <div class="button-row">
+              <button id="pause-button" class="button secondary" type="button" hidden>Pause</button>
+              <button id="resume-button" class="button secondary" type="button" hidden>Resume</button>
+              <button id="skip-day-button" class="button secondary" type="button" hidden>Skip to next day (debug)</button>
+              <button id="cancel-button" class="button quiet danger-text" type="button" hidden>Cancel match</button>
+              <button id="leave-button" class="button quiet" type="button" hidden>Leave lobby</button>
+            </div>
+          </section>
           <section class="panel roster-panel" aria-labelledby="roster-title"><div class="panel-heading"><h2 id="roster-title">Players</h2><span id="roster-count" class="pill">0</span></div><ul id="roster" class="roster"></ul><h3 id="eliminated-title" class="eliminated-title" hidden>Eliminated</h3><ul id="eliminated-roster" class="roster eliminated"></ul></section>
         </aside>
 

@@ -70,7 +70,7 @@ func request(t *testing.T, a *App, method, path string, body any, cookie *http.C
 
 func provision(t *testing.T, a *App) (string, *http.Cookie, *http.Cookie, string, string) {
 	t.Helper()
-	w := request(t, a, "POST", "/api/create", map[string]string{"name": "Alice", "matchName": "Test operation"}, nil)
+	w := request(t, a, "POST", "/api/create", map[string]string{"name": "Alice", "matchName": "Test operation", "rollover": "00:00"}, nil)
 	if w.Code != 201 {
 		t.Fatalf("create: %s", w.Body.String())
 	}
@@ -115,8 +115,12 @@ func TestHTTPPrivacyAndAuthorization(t *testing.T) {
 		}
 		var v View
 		_ = json.Unmarshal(w.Body.Bytes(), &v)
-		if len(v.Players) != 2 || v.Players[0].Health != 3 || v.Players[1].ID != bid || v.Players[1].Health != 2 {
-			t.Fatalf("nonlethal damage did not update public health: %+v", v.Players)
+		wantHealth := 0
+		if viewer != nil {
+			wantHealth = 1
+		}
+		if len(v.Players) != 2 || v.Players[1].ID != bid || strings.Count(w.Body.String(), `"health"`) != wantHealth {
+			t.Fatal("health must appear only in the owner's private view")
 		}
 		if len(v.PublicEvents) != 3 {
 			t.Fatalf("nonlethal shot added public event: %+v", v.PublicEvents)
@@ -147,7 +151,7 @@ func TestHTTPConcurrentSpendAndRetriesAcrossRestart(t *testing.T) {
 	code, cookie, _, aid, _ := provision(t, a)
 	a.mu.Lock()
 	p := a.db.Matches[code].player(aid)
-	p.X, p.Y = 0, 0
+	p.X, p.Y, p.AP = 0, 0, "1"
 	a.db.Matches[code].Players[1].X, a.db.Matches[code].Players[1].Y = 4, 4
 	a.mu.Unlock()
 	orders := []Order{{Code: code, ID: "east", Kind: "move", X: 1, Y: 0}, {Code: code, ID: "south", Kind: "move", X: 0, Y: 1}}
@@ -319,16 +323,16 @@ func TestManagementClockLeaveAndTerminalPrivacy(t *testing.T) {
 	w = request(t, a, "GET", "/api/state?code="+code, nil, cookie)
 	var v View
 	_ = json.Unmarshal(w.Body.Bytes(), &v)
-	if v.NextBoundary == nil || !v.NextBoundary.Equal(initial.Add(2*dayLength)) || v.Day != 1 || v.RemainingSeconds != 16*3600 || v.You.AP != "1" {
+	if v.NextBoundary == nil || !v.NextBoundary.Equal(initial.Add(2*dayLength)) || v.Day != 1 || v.RemainingSeconds != 16*3600 || v.You.AP != "0" {
 		t.Fatal("paused boundary moved the schedule or granted income")
 	}
 	request(t, a, "POST", "/api/manage", map[string]string{"code": code, "kind": "resume"}, cookie)
-	if a.db.Matches[code].player(aid).AP != "1" {
+	if a.db.Matches[code].player(aid).AP != "0" {
 		t.Fatal("resume paid skipped income")
 	}
 	now = now.Add(16 * time.Hour)
 	request(t, a, "GET", "/api/state?code="+code, nil, cookie)
-	if a.db.Matches[code].player(aid).AP != "2" {
+	if a.db.Matches[code].player(aid).AP != "1" {
 		t.Fatal("boundary income missing")
 	}
 	w = request(t, a, "POST", "/api/action", Order{Code: code, ID: "resign", Kind: "resign"}, bob)
@@ -351,8 +355,8 @@ func TestManagementClockLeaveAndTerminalPrivacy(t *testing.T) {
 	if strings.Contains(w.Body.String(), `"ap"`) || strings.Contains(w.Body.String(), `"range"`) {
 		t.Fatal("terminal secrets revealed")
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Players) != 2 || v.Players[0].Health != 3 || v.Players[1].Health != 0 {
-		t.Fatalf("terminal public health incorrect: %+v (%v)", v.Players, err)
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Players) != 2 || !v.Players[0].Alive || v.Players[1].Alive || strings.Contains(w.Body.String(), `"health"`) {
+		t.Fatalf("terminal public view incorrect: %+v (%v)", v.Players, err)
 	}
 }
 
@@ -390,7 +394,7 @@ func TestDebugSkipDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := reloaded.db.Matches[code]
-	if m.Day != 1 || m.Ballot.Day != 1 || m.player(aid).AP != "2" || !m.boundary(2).Equal(now.Add(dayLength)) {
+	if m.Day != 1 || m.Ballot.Day != 1 || m.player(aid).AP != "1" || !m.boundary(2).Equal(now.Add(dayLength)) {
 		t.Fatalf("skip did not persist exactly one boundary: %+v", m)
 	}
 }
@@ -434,6 +438,7 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 		m.Players = append(m.Players, engineTank("late", 2, 0, "1"))
 		for _, id := range []string{"J1", "J2", "J3", "J4"} {
 			m.Players = append(m.Players, &Tank{ID: id, Name: id, AP: "0", Range: 2})
+			m.Ballot.Votes[id] = ""
 		}
 		for _, id := range []string{"J1", "J2", "J3", "J4", "late"} {
 			jurors = append(jurors, &http.Cookie{Name: "tt_session", Value: issueSession(d, Identity{Code: code, PlayerID: id}, now)})
@@ -442,25 +447,26 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if view(jurors[0]).Jury != nil {
-		t.Fatal("mid-ballot elimination granted immediate access")
+	if view(jurors[0]).Jury == nil {
+		t.Fatal("missing immediate jury access")
 	}
 	now = start.Add(dayLength)
 	manage("pause", true) // The active boundary wins the exact-time tie.
-	if v := view(jurors[0]); v.Jury == nil || v.Jury.Day != 1 || len(v.Jury.Votes) != 4 || view(host).You.AP != "2" {
+	if v := view(jurors[0]); v.Jury == nil || v.Jury.Day != 1 || len(v.Jury.Votes) != 4 || view(host).You.AP != "1" {
 		t.Fatalf("pause at exact boundary did not settle first: %+v", v)
 	}
 	order(jurors[0], Order{ID: "paused", Kind: "vote", BallotDay: 1, TargetID: aid}, false)
 	manage("resume", true)
 	order(jurors[4], Order{ID: "resign", Kind: "resign"}, true)
+	order(jurors[4], Order{ID: "immediate", Kind: "vote", BallotDay: 1, TargetID: bid}, true)
 	order(jurors[0], Order{ID: "dead-target", Kind: "vote", BallotDay: 1, TargetID: "late"}, false)
 	vote := Order{ID: "vote", Kind: "vote", BallotDay: 1, TargetID: aid}
 	order(host, vote, false)
 	order(jurors[0], vote, true)
-	if v := view(jurors[1]); v.Jury.Votes[0].TargetID != aid || v.Jury.Votes[1].TargetID != "" {
+	if v := view(jurors[1]); v.Jury.Votes[0].TargetID != bid || v.Jury.Votes[1].TargetID != aid || v.Jury.Votes[2].TargetID != "" {
 		t.Fatal("eligible juror cannot see selections and abstentions")
 	}
-	for _, cookie := range []*http.Cookie{host, bob, jurors[4], nil} {
+	for _, cookie := range []*http.Cookie{host, bob, nil} {
 		if view(cookie).Jury != nil {
 			t.Fatal("ballot leaked to an ineligible viewer")
 		}
@@ -480,7 +486,7 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 	a.now = func() time.Time { return now }
 	now = start.Add(3 * dayLength)
 	manage("resume", true) // This exact boundary is skipped too.
-	if v := view(jurors[0]); v.Day != 3 || v.Jury.Day != 1 || v.Jury.Votes[0].TargetID != aid || v.Jury.Votes[3].TargetID != "" || view(host).You.AP != "2" {
+	if v := view(jurors[0]); v.Day != 3 || v.Jury.Day != 1 || v.Jury.Votes[1].TargetID != aid || v.Jury.Votes[4].TargetID != "" || view(host).You.AP != "1" {
 		t.Fatalf("pause or restart changed ballot or granted points: %+v", v)
 	}
 	// Voting still uses the ballot's opening day, not the current game day.
@@ -488,10 +494,10 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 	now = start.Add(4 * dayLength)
 	order(jurors[0], Order{ID: "new-stale", Kind: "vote", BallotDay: 1, TargetID: bid}, false)
 	order(jurors[0], vote, true) // Receipt, not a vote on the new ballot.
-	if v := view(host); v.You.AP != "4" || !strings.Contains(v.PrivateEvents[len(v.PrivateEvents)-2].Text, "Jury award") {
+	if v := view(host); v.You.AP != "3" || !strings.Contains(v.PrivateEvents[len(v.PrivateEvents)-2].Text, "Jury award") {
 		t.Fatalf("expected one jury award and one normal grant: %+v", v)
 	}
-	if v := view(bob); v.You.AP != "3" {
+	if v := view(bob); v.You.AP != "2" {
 		t.Fatalf("nonrecipient gained unexpected AP: %+v", v)
 	}
 	if v := view(jurors[4]); v.Jury == nil || v.Jury.Day != 4 || len(v.Jury.Votes) != 5 || v.Jury.Votes[1].TargetID != "" {
@@ -515,6 +521,7 @@ func TestLegacyClockMigrationPreservesBalancesAndReceipts(t *testing.T) {
 		}
 	}
 	m.StartedAt, m.Ballot, m.Elapsed, m.Status = time.Time{}, nil, 22*time.Hour, "paused"
+	m.Settings = Settings{}
 	m.player(aid).AP = "17"
 	m.Receipts[aid+":old"] = Receipt{Order: Order{ID: "old", Kind: "move"}, Result: Result{OK: true}}
 	a.db.Version = 1

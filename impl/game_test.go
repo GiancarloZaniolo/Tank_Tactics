@@ -74,11 +74,7 @@ func TestEngineStart(t *testing.T) {
 			if r := m.start(engineTestEpoch); !r.OK {
 				t.Fatal(r.Message)
 			}
-			root := 1
-			for root*root < n {
-				root++
-			}
-			if m.Size != 2*root+1 || m.Status != "active" || m.Day != 0 || !m.StartedAt.Equal(engineTestEpoch) || len(m.Ballot.Votes) != 0 {
+			if m.Size != 15 || m.Status != "active" || m.Day != 0 || !m.StartedAt.Equal(engineTestEpoch) || len(m.Ballot.Votes) != 0 {
 				t.Fatalf("incorrect starting match: %+v", m)
 			}
 			seen := make(map[[2]int]bool)
@@ -88,7 +84,7 @@ func TestEngineStart(t *testing.T) {
 					t.Fatalf("invalid or duplicate starting cell: %v", cell)
 				}
 				seen[cell] = true
-				if !p.Alive || p.Health != 3 || p.Range != 2 || p.AP != "1" || len(p.Events) != 1 {
+				if !p.Alive || p.Health != 3 || p.Range != 2 || p.AP != "0" || len(p.Events) != 0 {
 					t.Fatalf("incorrect starting tank: %+v", p)
 				}
 			}
@@ -476,11 +472,11 @@ func TestEngineReference12PrivateRangeAndUpgradeCap(t *testing.T) {
 	engineAccept(t, m, "A", Order{ID: "now-shoot", Kind: "shoot", TargetID: "B"})
 	engineAP(t, a, "0")
 	engineReject(t, m, "A", Order{ID: "cannot-pay", Kind: "upgrade"})
-	a.AP, a.Range = "5", 2*(m.Size-1)-1
+	a.AP, a.Range = "5", 4
 	engineAccept(t, m, "A", Order{ID: "cap", Kind: "upgrade"})
 	engineAP(t, a, "3")
-	if a.Range != 2*(m.Size-1) {
-		t.Fatal("range did not reach board Manhattan maximum")
+	if a.Range != 5 {
+		t.Fatal("range did not reach five")
 	}
 	engineReject(t, m, "A", Order{ID: "over-cap", Kind: "upgrade"})
 	a.AP, a.Range = "1", 2
@@ -558,7 +554,13 @@ func engineCheckViewJSON(t *testing.T, m *Match, viewer string) {
 	if err := json.Unmarshal(b, &obj); err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"code": true, "name": true, "status": true, "hostId": true, "size": true, "day": true, "remainingSeconds": true, "nextBoundary": true, "players": true, "you": true, "publicEvents": true, "privateEvents": true, "winnerId": true}
+	allowed := map[string]bool{"boardSize": true, "rollover": true, "preparing": true, "code": true, "name": true, "status": true, "hostId": true, "size": true, "day": true, "remainingSeconds": true, "nextBoundary": true, "players": true, "you": true, "publicEvents": true, "privateEvents": true, "winnerId": true}
+	if p := m.player(viewer); p != nil && !p.Alive && m.Ballot != nil {
+		allowed["jury"] = true
+		if obj["jury"] == nil {
+			t.Fatal("eliminated player did not receive the current ballot")
+		}
+	}
 	for key := range obj {
 		if !allowed[key] {
 			t.Fatalf("view exposed unexpected field %q (audit, receipts, or global counter): %s", key, b)
@@ -571,8 +573,8 @@ func engineCheckViewJSON(t *testing.T, m *Match, viewer string) {
 	if len(players) != len(m.Players) {
 		t.Fatal("public roster missing tanks")
 	}
-	for i, p := range players {
-		if len(p) != 6 || p["id"] == nil || p["name"] == nil || p["x"] == nil || p["y"] == nil || p["alive"] == nil || string(p["health"]) != fmt.Sprint(m.Players[i].Health) {
+	for _, p := range players {
+		if len(p) != 5 || p["id"] == nil || p["name"] == nil || p["x"] == nil || p["y"] == nil || p["alive"] == nil || p["health"] != nil {
 			t.Fatalf("public tank has incorrect fields or health: %s", b)
 		}
 	}
@@ -617,10 +619,8 @@ func TestEngineViewSecrecyAndPublicEventNumbering(t *testing.T) {
 		t.Fatal("hidden actions exposed an event, timestamp, balance, or public counter")
 	}
 	engineAccept(t, m, "A", Order{ID: "shot", Kind: "shoot", TargetID: "B"})
-	baseline.Players[1].Health = 2
-	uninvolved.Players[1].Health = 2
 	if !reflect.DeepEqual(baseline, m.view("spectator", engineTestEpoch)) || !reflect.DeepEqual(uninvolved, m.view("C", engineTestEpoch)) {
-		t.Fatal("nonlethal shot changed more than public health for uninvolved viewers")
+		t.Fatal("nonlethal shot changed an uninvolved viewer's state")
 	}
 	if len(a.Events) != 3 || a.Events[1].Text != "Transferred 1 AP to Tank B." || len(b.Events) != 2 || b.Events[0].Text != "Received 1 AP from Tank A." || b.Events[1].Text != "You took 1 damage." {
 		t.Fatal("private participant notifications contain wrong identity/amount/attribution")

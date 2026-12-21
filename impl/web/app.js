@@ -118,22 +118,23 @@
     $("move-button").disabled = !(canAct && ap >= 1n && adjacent && !occupied);
     $("shoot-button").disabled = !(canAct && ap >= 1n && inRange);
     $("transfer-button").disabled = !(canAct && ap >= 1n && inRange);
-    $("upgrade-button").disabled = !(canAct && ap >= 2n && you.range < 2 * (state.size - 1));
+    $("upgrade-button").disabled = !(canAct && ap >= 2n && you.range < 5);
     $("resign-button").disabled = !canAct;
     $("private-stats").hidden = !you;
     $("private-activity").hidden = !you;
     $("identity-label").textContent = you ? [you.name, you.alive ? "" : "Eliminated", isHost() ? "Host" : ""].filter(Boolean).join(" · ") : "Spectator";
     $("you-ap").textContent = you ? String(you.ap ?? "—") : "—";
     $("you-health").textContent = you ? String(you.health ?? "—") : "—";
-    $("you-range").textContent = you ? String(you.range ?? "—") : "—";
+    $("you-range").textContent = you ? `${you.range} / 5` : "—";
     let hint = "Select an empty neighbor to move, or a tank within your range to shoot or transfer AP.";
     if (!you) hint = "Spectators cannot take actions.";
     else if (pendingOrder) hint = "Retry the pending action before submitting another.";
-    else if (!you.alive) hint = "You are eliminated. Jury eligibility begins when the next ballot opens.";
+    else if (!you.alive) hint = state.jury ? "You are eliminated. You can participate in the jury below." : "You are eliminated.";
     else if (!synchronized) hint = "Actions are disabled until the match state updates.";
     else if (phase() === "lobby") hint = "Waiting for the host to start the match.";
     else if (phase() === "paused") hint = "Actions are disabled while paused.";
     else if (phase() !== "active") hint = "This match is not accepting actions.";
+    else if (state.preparing) hint = `Preparation: negotiate now. First AP at ${state.rollover} UTC.`;
     else if (ap < 1n) hint = "No AP available.";
     $("action-hint").textContent = hint;
     const lobby = phase() === "lobby";
@@ -142,8 +143,16 @@
     $("manage-panel").hidden = !you || !(host || lobby);
     $("manage-title").textContent = host ? "Host controls" : "Lobby controls";
     $("manage-hint").hidden = !lobby;
-    $("manage-hint").textContent = lobby ? "Share the match code to invite players. At least two players are needed to start." : "";
-    $("start-button").hidden = !(host && lobby);
+    $("manage-hint").textContent = host ? "Share the code to invite players. At least two players are needed to start." : "The host will choose the board size and daily income time at start.";
+    const startForm = $("start-form");
+    if (host && lobby && startForm.hidden) {
+      // Initialize only on entry, not on every polling response.
+      $("board-side").value = state.boardSize;
+      $("rollover").value = state.rollover;
+    }
+    startForm.hidden = !(host && lobby);
+    $("board-side").min = Math.max(5, Math.ceil(Math.sqrt(players().length)));
+    $("board-side").disabled = $("rollover").disabled = busy;
     $("start-button").disabled = !(canManage && players().length >= 2);
     $("pause-button").hidden = !(host && phase() === "active");
     $("resume-button").hidden = !(host && phase() === "paused");
@@ -200,7 +209,7 @@
       jurySelection = selectionKey;
       select.value = byID.get(ownVote)?.alive ? ownVote : "";
     }
-    $("jury-status").textContent = `Opened on day ${ballot.day}. ${phase() === "paused" ? "Voting is on hold; selections are kept." : "Three votes award a living tank 1 bonus AP at the next active boundary."}`;
+    $("jury-status").textContent = `Opened on day ${ballot.day}. ${phase() === "paused" ? "Voting is on hold; selections are kept." : "Each living tank earns 1 bonus AP per three votes at the next active rollover."}`;
     select.disabled = !canVote();
     $("vote-button").disabled = !canVote() || !select.value || select.value === ownVote;
     $("withdraw-button").disabled = !canVote() || !ownVote;
@@ -252,12 +261,12 @@
       const className = ["cell", range ? "in-range" : "", move ? "can-move" : "", tank ? "occupied" : "", own ? "is-you" : "", selected ? "selected" : ""].filter(Boolean).join(" ");
       if (cell.button.className !== className) cell.button.className = className;
       cell.button.setAttribute("aria-pressed", String(!!selected));
-      const label = `Cell ${cell.x}, ${cell.y}${tank ? `: ${tank.name}${own ? ", you" : ""}, ${tank.health} health` : ": empty"}${move ? ", adjacent move destination" : ""}${range ? ", in firing range" : ""}`;
+      const label = `Cell ${cell.x}, ${cell.y}${tank ? `: ${tank.name}${own ? ", you" : ""}` : ": empty"}${move ? ", adjacent move destination" : ""}${range ? ", in firing range" : ""}`;
       if (cell.button.getAttribute("aria-label") !== label) cell.button.setAttribute("aria-label", label);
       cell.button.title = label;
       const glyph = tank ? "▰" : "";
       if (cell.glyph.textContent !== glyph) cell.glyph.textContent = glyph;
-      const detail = tank ? `${tank.health} HP` : `${cell.x},${cell.y}`;
+      const detail = own ? "You" : tank ? Array.from(tank.name).slice(0, 3).join("") : `${cell.x},${cell.y}`;
       if (cell.coord.textContent !== detail) cell.coord.textContent = detail;
     }
   }
@@ -268,7 +277,7 @@
     $("alive-count").textContent = `${all.filter((p) => p.alive).length} / ${all.length}`;
     for (const [id, alive] of [["roster", true], ["eliminated-roster", false]]) {
       const list = all.filter((p) => !!p.alive === alive);
-      const signature = JSON.stringify([state.size, ...list.map((p) => [p.id, p.name, p.x, p.y, p.health, p.id === state.hostId, p.id === state.you?.id])]);
+      const signature = JSON.stringify([state.size, ...list.map((p) => [p.id, p.name, p.x, p.y, p.id === state.hostId, p.id === state.you?.id])]);
       if (rosterSignatures.get(id) === signature) continue;
       rosterSignatures.set(id, signature);
       const fragment = document.createDocumentFragment();
@@ -280,7 +289,7 @@
         name.textContent = player.name;
         const detail = document.createElement("span");
         detail.className = "roster-detail";
-        detail.textContent = state.size > 0 ? (alive ? `${player.health} HP · Position ${player.x}, ${player.y}` : `${player.health} HP`) : "";
+        detail.textContent = state.size > 0 ? (alive ? `Position ${player.x}, ${player.y}` : "Eliminated") : "";
         info.append(name, detail);
         const badge = document.createElement("span");
         badge.className = "roster-badge";
@@ -335,7 +344,7 @@
 
   function renderState() {
     $("match-title").textContent = state.name || "Unnamed match";
-    $("match-status").textContent = state.status || "Unknown";
+    $("match-status").textContent = state.preparing && phase() === "active" ? "Preparation" : state.status || "Unknown";
     $("match-day").textContent = String(state.day ?? "—");
     $("match-code").textContent = code;
     const ended = ["finished", "cancelled"].includes(phase()) || !!state.winnerId;
@@ -537,12 +546,20 @@
   }
 
   for (const kind of ["start", "pause", "resume", "skip-day", "cancel", "leave"]) {
-    $(`${kind}-button`).addEventListener("click", async () => {
+    const start = kind === "start";
+    $(start ? "start-form" : `${kind}-button`).addEventListener(start ? "submit" : "click", async (event) => {
+      event.preventDefault();
       if (busy || pendingOrder || !synchronized || $(`${kind}-button`).disabled) return;
       if (["cancel", "leave"].includes(kind) && !confirm(kind === "cancel" ? "Cancel this match for all players?" : "Leave this lobby? You will need to join again to return.")) return;
+      const request = { code, kind };
+      if (start) {
+        request.boardSize = $("board-side").valueAsNumber;
+        request.rollover = $("rollover").value;
+      }
+      if (kind === "skip-day") request.day = state.day;
       setBusy(true);
       try {
-        const data = await api("/api/manage", kind === "skip-day" ? { code, kind, day: state.day } : { code, kind });
+        const data = await api("/api/manage", request);
         if (typeof data.ok !== "boolean") throw new APIError("Management result is uncertain. Check the latest state before trying again.", 200, false);
         notice(data.message || (data.ok ? "Match updated." : "Request rejected."), !data.ok);
         if (data.ok && kind === "leave") { session = null; returnToEntry(); }

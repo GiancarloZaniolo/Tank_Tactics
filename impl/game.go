@@ -10,6 +10,27 @@ import (
 )
 
 const dayLength = 24 * time.Hour
+const maxRange = 5
+
+type Settings struct {
+	BoardSize int    `json:"boardSize"`
+	Rollover  string `json:"rollover"`
+}
+
+func (s *Settings) defaults() {
+	if s.BoardSize == 0 {
+		s.BoardSize = 15
+	}
+	if s.Rollover == "" {
+		s.Rollover = "22:00"
+	}
+}
+
+func (s Settings) valid() bool {
+	_, err := time.Parse("15:04", s.Rollover)
+	return s.BoardSize >= 5 && s.BoardSize <= 30 && len(s.Rollover) == 5 && err == nil
+}
+
 const matchStartedEvent = "Match started."
 const legacyMatchStartedEvent = "Match started. Positions are public; resources are private."
 
@@ -58,6 +79,7 @@ type Ballot struct {
 }
 
 type Match struct {
+	Settings
 	Code         string  `json:"code"`
 	Name         string  `json:"name"`
 	HostID       string  `json:"hostId"`
@@ -121,7 +143,16 @@ func (m *Match) dayAt(now time.Time) int64 {
 }
 
 func (m *Match) boundary(day int64) time.Time {
-	return m.StartedAt.Add(time.Duration(day)*dayLength - m.DebugTimeOffset)
+	anchor := m.StartedAt // Existing matches without settings keep their original schedule.
+	if m.Rollover != "" {
+		clock, _ := time.Parse("15:04", m.Rollover)
+		y, month, d := m.StartedAt.UTC().Date()
+		anchor = time.Date(y, month, d, clock.Hour(), clock.Minute(), 0, 0, time.UTC)
+		if anchor.After(m.StartedAt) {
+			anchor = anchor.Add(-dayLength)
+		}
+	}
+	return anchor.Add(time.Duration(day)*dayLength - m.DebugTimeOffset)
 }
 
 func (m *Match) boundaryDue(now time.Time) bool {
@@ -172,21 +203,34 @@ func (m *Match) awardJuryAP(now time.Time) {
 		}
 	}
 	for _, p := range m.Players {
-		if p.Alive && tallies[p.ID] >= 3 {
-			addAP(p, 1)
-			emit(&p.Events, "Jury award: +1 AP", now)
+		if bonus := tallies[p.ID] / 3; p.Alive && bonus > 0 {
+			addAP(p, int64(bonus))
+			emit(&p.Events, fmt.Sprintf("Jury award: +%d AP", bonus), now)
 		}
 	}
 }
 
 func (m *Match) start(now time.Time) Result {
+	settings := m.Settings
+	settings.defaults()
+	return m.startWithSettings(now, settings)
+}
+
+func (m *Match) startWithSettings(now time.Time, settings Settings) Result {
 	if m.Status != "lobby" {
 		return Result{Message: "Match is not in the lobby."}
 	}
 	if len(m.Players) < 2 || len(m.Players) > 32 {
 		return Result{Message: "Start requires 2–32 players."}
 	}
-	m.Size = 2*int(math.Ceil(math.Sqrt(float64(len(m.Players))))) + 1
+	if !settings.valid() {
+		return Result{Message: "Board side must be 5–30 and rollover must be HH:MM UTC."}
+	}
+	if len(m.Players) > settings.BoardSize*settings.BoardSize {
+		return Result{Message: "Choose a larger board to fit all players."}
+	}
+	m.Settings = settings
+	m.Size = m.BoardSize
 	cells := make([]int, m.Size*m.Size)
 	for i := range cells {
 		cells[i] = i
@@ -200,8 +244,7 @@ func (m *Match) start(now time.Time) Result {
 		j := i + int(n.Int64())
 		cells[i], cells[j] = cells[j], cells[i]
 		p.X, p.Y = cells[i]%m.Size, cells[i]/m.Size
-		p.Alive, p.Health, p.Range, p.AP = true, 3, 2, "1"
-		emit(&p.Events, "Starting income: +1 AP", now)
+		p.Alive, p.Health, p.Range, p.AP = true, 3, 2, "0"
 	}
 	m.Status = "active"
 	m.StartedAt = now.UTC()
@@ -226,6 +269,9 @@ func (m *Match) eliminate(p *Tank, attacker *Tank, now time.Time) {
 	p.Alive = false
 	p.Health = 0
 	p.AP = "0"
+	if m.Ballot != nil {
+		m.Ballot.Votes[p.ID] = ""
+	}
 	text := p.Name + " resigned."
 	if attacker != nil {
 		text = p.Name + " was eliminated. Last blow: " + attacker.Name + "."
@@ -324,7 +370,7 @@ func (m *Match) apply(playerID string, o Order, now time.Time) Result {
 		emit(&p.Events, "Moved: −1 AP", now)
 		emit(&m.Audit, text, now)
 	case "upgrade":
-		if p.Range >= 2*(m.Size-1) {
+		if p.Range >= maxRange {
 			return fail("Range is already at its maximum.")
 		}
 		addAP(p, -cost)
@@ -378,21 +424,23 @@ func (m *Match) vote(p *Tank, o Order) Result {
 }
 
 type PublicTank struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	X      int    `json:"x"`
-	Y      int    `json:"y"`
-	Alive  bool   `json:"alive"`
-	Health int    `json:"health"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	X     int    `json:"x"`
+	Y     int    `json:"y"`
+	Alive bool   `json:"alive"`
 }
 
 type OwnTank struct {
 	PublicTank
-	AP    string `json:"ap"`
-	Range int    `json:"range"`
+	Health int    `json:"health"`
+	AP     string `json:"ap"`
+	Range  int    `json:"range"`
 }
 
 type View struct {
+	Settings
+	Preparing        bool         `json:"preparing,omitempty"`
 	Code             string       `json:"code"`
 	Name             string       `json:"name"`
 	Status           string       `json:"status"`
@@ -422,6 +470,8 @@ type JuryVote struct {
 
 func (m *Match) view(playerID string, now time.Time) View {
 	v := View{Code: m.Code, Name: m.Name, Status: m.Status, HostID: m.HostID, Size: m.Size, Day: m.Day, WinnerID: m.WinnerID, Players: []PublicTank{}, PublicEvents: m.PublicEvents, PrivateEvents: []Event{}}
+	v.Settings = m.Settings
+	v.Preparing = m.Day == 0 && m.Rollover != "" && (m.Status == "active" || m.Status == "paused")
 	if v.PublicEvents == nil {
 		v.PublicEvents = []Event{}
 	}
@@ -451,10 +501,10 @@ func (m *Match) view(playerID string, now time.Time) View {
 		}
 	}
 	for _, p := range m.Players {
-		public := PublicTank{ID: p.ID, Name: p.Name, X: p.X, Y: p.Y, Alive: p.Alive, Health: p.Health}
+		public := PublicTank{ID: p.ID, Name: p.Name, X: p.X, Y: p.Y, Alive: p.Alive}
 		v.Players = append(v.Players, public)
 		if p.ID == playerID {
-			v.You = &OwnTank{PublicTank: public, AP: p.AP, Range: p.Range}
+			v.You = &OwnTank{PublicTank: public, Health: p.Health, AP: p.AP, Range: p.Range}
 			v.PrivateEvents = p.Events
 			if v.PrivateEvents == nil {
 				v.PrivateEvents = []Event{}
