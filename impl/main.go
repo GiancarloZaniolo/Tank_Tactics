@@ -47,19 +47,25 @@ func main() {
 	if *keyPath == "" {
 		*keyPath = filepath.Join(*dataDir, "master.key")
 	}
-	statePath := filepath.Join(*dataDir, "state.enc.json")
-	if _, err := os.Stat(statePath); err == nil {
-		if _, err := os.Lstat(*keyPath); errors.Is(err, os.ErrNotExist) {
-			log.Fatal("existing state has no key; restore the original key, do not generate a replacement")
+	for _, name := range []string{"state.sqlite3", "state.enc.json", "state.enc.json.migrated"} {
+		if _, err := os.Lstat(filepath.Join(*dataDir, name)); err == nil {
+			if _, err := os.Lstat(*keyPath); errors.Is(err, os.ErrNotExist) {
+				log.Fatal("existing state has no key; restore the original key, do not generate a replacement")
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			log.Fatal(err)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		log.Fatal(err)
 	}
 	wrapper, err := securestore.NewLocalKeyWrapper(*keyPath)
 	if err != nil {
 		log.Fatal(err)
 	}
-	app, err := newApp(securestore.New(statePath, wrapper), *secure)
+	store, err := openSQLite(*dataDir, wrapper)
+	if err != nil {
+		log.Fatal("cannot initialize SQLite: ", err)
+	}
+	defer store.Close()
+	app, err := newApp(store, *secure)
 	if err != nil {
 		log.Fatal("cannot load encrypted game state: ", err)
 	}
@@ -78,7 +84,7 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}()
-	log.Printf("Tank Tactics listening on %s (local-file envelope encryption; server knows game secrets)", *listen)
+	log.Printf("Tank Tactics listening on %s (SQLite with encrypted records; server knows game secrets)", *listen)
 	if !*secure {
 		log.Print("development HTTP mode: use TLS and -secure-cookies before remote play")
 	}

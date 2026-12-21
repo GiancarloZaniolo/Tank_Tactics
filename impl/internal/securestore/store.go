@@ -111,6 +111,11 @@ func (s *Store) Load(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.Decrypt(ctx, data)
+}
+
+// Decrypt authenticates and opens one envelope without filesystem access.
+func (s *Store) Decrypt(ctx context.Context, data []byte) ([]byte, error) {
 	if len(data) > maxEnvelopeSize {
 		return nil, errors.New("securestore: snapshot file too large")
 	}
@@ -158,44 +163,49 @@ func (s *Store) Load(ctx context.Context) ([]byte, error) {
 // Save encrypts plaintext using a fresh random AES-256 key and atomically
 // replaces the snapshot. Plaintext may be empty, but cannot exceed 64 MiB.
 func (s *Store) Save(ctx context.Context, plaintext []byte) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if len(plaintext) > MaxPlaintextSize {
-		return errors.New("securestore: plaintext too large")
-	}
-	if s.wrapper == nil {
-		return errors.New("securestore: nil key wrapper")
-	}
-	key := make([]byte, keySize)
-	defer erase(key)
-	if _, err := rand.Read(key); err != nil {
-		return err
-	}
-	gcm, err := gcmForKey(key)
-	if err != nil {
-		return err
-	}
-	keyID, wrapped, err := s.wrapper.Wrap(ctx, key)
-	if err != nil {
-		return fmt.Errorf("securestore: wrap data key: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	e := envelope{Version: formatVersion, KeyID: keyID, WrappedKey: wrapped, Nonce: make([]byte, nonceSize)}
-	if _, err := rand.Read(e.Nonce); err != nil {
-		return err
-	}
-	e.Ciphertext = gcm.Seal(nil, e.Nonce, plaintext, snapshotAAD(e.Version, e.KeyID))
-	if err := validateEnvelope(&e); err != nil {
-		return err
-	}
-	data, err := json.Marshal(e)
+	data, err := s.Encrypt(ctx, plaintext)
 	if err != nil {
 		return err
 	}
 	return atomicWrite(ctx, s.path, data)
+}
+
+// Encrypt creates an independent envelope suitable for a SQLite BLOB.
+func (s *Store) Encrypt(ctx context.Context, plaintext []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(plaintext) > MaxPlaintextSize {
+		return nil, errors.New("securestore: plaintext too large")
+	}
+	if s.wrapper == nil {
+		return nil, errors.New("securestore: nil key wrapper")
+	}
+	key := make([]byte, keySize)
+	defer erase(key)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	gcm, err := gcmForKey(key)
+	if err != nil {
+		return nil, err
+	}
+	keyID, wrapped, err := s.wrapper.Wrap(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("securestore: wrap data key: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e := envelope{Version: formatVersion, KeyID: keyID, WrappedKey: wrapped, Nonce: make([]byte, nonceSize)}
+	if _, err := rand.Read(e.Nonce); err != nil {
+		return nil, err
+	}
+	e.Ciphertext = gcm.Seal(nil, e.Nonce, plaintext, snapshotAAD(e.Version, e.KeyID))
+	if err := validateEnvelope(&e); err != nil {
+		return nil, err
+	}
+	return json.Marshal(e)
 }
 
 func privateDir(path string) error {

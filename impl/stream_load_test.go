@@ -305,10 +305,21 @@ func BenchmarkLiveRound(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	x.app.store = securestore.New(filepath.Join(dir, "state.enc.json"), wrapper)
+	store, err := openSQLite(dir, wrapper)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Load(b.Context()); err != nil {
+		b.Fatal(err)
+	}
 	for _, p := range x.app.db.Matches[matchA].Players {
 		p.AP = "1000000000"
 	}
+	if err := store.Save(b.Context(), emptyDatabase(), x.app.db); err != nil {
+		b.Fatal(err)
+	}
+	x.app.store = store
 	ctx, cancel := context.WithCancel(b.Context())
 	defer cancel()
 	streams := make([]eventReader, n)

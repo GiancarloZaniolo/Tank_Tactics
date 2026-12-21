@@ -22,18 +22,21 @@ type memoryStore struct {
 	fail bool
 }
 
-func (s *memoryStore) Load(context.Context) ([]byte, error) {
+func (s *memoryStore) Load(context.Context) (Database, error) {
 	if s.data == nil {
-		return nil, os.ErrNotExist
+		return emptyDatabase(), nil
 	}
-	return bytes.Clone(s.data), nil
+	var d Database
+	err := decodeStrict(s.data, &d)
+	return d, err
 }
-func (s *memoryStore) Save(_ context.Context, b []byte) error {
+func (s *memoryStore) Save(_ context.Context, _, next Database) error {
 	if s.fail {
 		return errors.New("disk full")
 	}
-	s.data = bytes.Clone(b)
-	return nil
+	var err error
+	s.data, err = json.Marshal(next)
+	return err
 }
 
 func testApp(t *testing.T) (*App, *memoryStore) {
@@ -239,7 +242,11 @@ func TestEncryptedRestartAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := securestore.New(filepath.Join(dir, "state.enc.json"), wrapper)
+	s, err := openSQLite(dir, wrapper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
 	a, err := newApp(s, false)
 	if err != nil {
 		t.Fatal(err)
@@ -258,11 +265,22 @@ func TestEncryptedRestartAndRecovery(t *testing.T) {
 	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("weak cookie")
 	}
-	data, _ := os.ReadFile(filepath.Join(dir, "state.enc.json"))
+	data, err := os.ReadFile(filepath.Join(dir, "state.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if bytes.Contains(data, []byte("SecretCommander")) || bytes.Contains(data, []byte(reply.RecoveryCodes[0])) {
 		t.Fatal("plaintext persisted")
 	}
 	request(t, a, "POST", "/api/auth/logout", map[string]string{}, cookie)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = openSQLite(dir, wrapper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
 	a, err = newApp(s, false)
 	if err != nil {
 		t.Fatal(err)
@@ -440,7 +458,7 @@ func TestJuryPrivacyAndAwardsAcrossPauseAndRestart(t *testing.T) {
 	}
 	// Seed eliminated players with authenticated sessions and one more living tank.
 	jurors := []*http.Cookie{}
-	if err := a.update(func(d *Database) error {
+	if err := a.update("", []string{code}, func(d *Database) error {
 		m := d.Matches[code]
 		m.player(aid).X, m.player(aid).Y = 0, 0
 		m.player(bid).X, m.player(bid).Y = 1, 0

@@ -4,7 +4,7 @@ A playable asynchronous Tank Tactics prototype: a Go authoritative server and an
 
 ## Requirements and running
 
-- Go 1.25 or newer.
+- Go 1.25 or newer with CGO enabled and a C compiler. The Go SQLite driver bundles SQLite; no separate database service is required.
 - Linux (the server uses an OS advisory file lock to prevent concurrent writers).
 - A modern browser. Remote play requires HTTPS; localhost works for development.
 
@@ -39,7 +39,7 @@ The full history and filtered player notifications are persisted together. Polli
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `-listen` | `127.0.0.1:8080` | HTTP bind address |
-| `-data` | `data` | Private directory for snapshot and process lock |
+| `-data` | `data` | Private directory for SQLite, avatars and process lock |
 | `-key-file` | data directory's master key | Local key-provider file |
 | `-secure-cookies` | false | Secure-only cookies and HTTPS origin checks |
 | `-debug-next-day` | false | Local testing only: lets the host advance an active match by one day immediately |
@@ -52,16 +52,16 @@ For remote play, put the server behind a TLS reverse proxy and enable `-secure-c
 
 Persistence uses **envelope encryption**, implemented in [internal/securestore](internal/securestore/store.go):
 
-1. Each snapshot gets a fresh random 256-bit data-encryption key.
-2. AES-GCM encrypts the snapshot and authenticates its format version and wrapping-key identity.
+1. Each record write gets a fresh random 256-bit data-encryption key.
+2. AES-GCM encrypts the record and authenticates its format version and wrapping-key identity.
 3. A `KeyWrapper` provider wraps the data key.
-4. The encrypted snapshot stores the wrapped key, provider key ID, nonce, and ciphertext.
+4. Each SQLite payload stores the wrapped key, provider key ID, nonce, and ciphertext. Row IDs use HMAC with a random key stored in encrypted metadata. Table names, row counts, sizes and access patterns are not hidden.
 
-The `KeyWrapper` interface has `Wrap(context.Context, []byte)` and `Unwrap(context.Context, string, []byte)` methods. The persistence layer knows nothing about key files or cloud credentials. [The local provider](internal/securestore/local.go) uses an AES-GCM master key stored in a 0600 file. The data/key parent directories must be private; the server creates its data directory with mode 0700. Key files are never served over HTTP. Snapshots use synced temporary files and atomic replacement.
+The `KeyWrapper` interface has `Wrap(context.Context, []byte)` and `Unwrap(context.Context, string, []byte)` methods. The persistence layer knows nothing about key files or cloud credentials. [The local provider](internal/securestore/local.go) uses an AES-GCM master key stored in a 0600 file. The data/key parent directories must be private; the server creates its data directory with mode 0700. Key files are never served over HTTP.
 
 A future Azure provider can implement the same interface with Key Vault `wrapKey`/`unwrapKey` operations, using an appropriate supported wrapping algorithm and managed identity. Store the full **versioned** Key Vault key ID returned by wrapping; unwrap must select that version rather than blindly using the latest key. Configure this provider at startup in [main.go](main.go), not in the game engine or storage code. Azure integration is **not implemented** in this prototype.
 
-Switching providers requires a migration: load the current snapshot with its original provider, then save it using the new provider, preserving a recoverable backup. Alternatively use a routing provider that supports old and new key IDs during rotation. Do not simply replace the local key file or discard old cloud key versions.
+Switching providers requires migrating every encrypted record, including metadata, or using a routing provider that supports old and new key IDs during rotation. Do not simply replace the local key file or discard old cloud key versions.
 
 ## Security boundaries
 
@@ -79,13 +79,13 @@ Switching providers requires a migration: load the current snapshot with its ori
 
 ## Storage, recovery, and limits
 
-The server writes one encrypted whole-database snapshot. This is intentionally simple for a small prototype, not a scalable database. Run one process per data directory; its OS lock is held for the process lifetime. Each snapshot is limited to 64 MiB; unbounded matches/history/receipts will eventually need archival and a database-backed transactional store. This is an operational storage limit, not an AP cap or daily action limit.
+Run one process per data directory; its OS lock is held for the process lifetime. [SQLite storage](sqlite.go) keeps one encrypted row per user, session and match in `state.sqlite3`. Each mutation commits all affected rows in one transaction with `synchronous=FULL` before publishing the changes. The server still loads the full state into memory and serializes mutations under one mutex. A match includes its history and receipts, so an action rewrites that match, not every match. The 64 MiB plaintext limit now applies per record; very long matches may eventually need archival.
 
-Back up **both** the encrypted snapshot and original local master key securely. Keeping copies together offers no protection against someone stealing both. Never commit the data directory or master key. Deleting or corrupting a key makes its snapshots unreadable. Startup refuses to silently generate a new key when existing state has lost its key. Corrupt snapshots fail startup rather than creating an empty game.
+**Upgrade:** Stop the old server and back up the private data directory and original key before starting the new build. With no SQLite file, startup imports a version 3 `state.enc.json` using the original key, validates the result, publishes the database and renames the old snapshot to `state.enc.json.migrated`. Pre-account snapshots are not supported. A fresh directory starts empty. An existing SQLite file always takes precedence; startup does not fall back to stale data on errors. The archived snapshot is not updated. To roll back, restore the complete pre-upgrade backup in a separate directory with the old server; later changes will not be present.
 
-Older saved matches migrate automatically at startup. Existing AP, sessions, and receipts are preserved. Original match start times anchor the fixed schedule; the new rules do not pay out past boundaries retroactively. The jury opens to eligible eliminated players at the first active boundary after migration.
+**Backup:** Stop the server cleanly and copy the entire private directory, including `state.sqlite3`, any SQLite sidecars and `avatars/`. Preserve the original master key separately and securely, including when using `-key-file`. Losing it makes the database unreadable. Never commit the data or key. Restore the matching files together before startup, with private permissions (0700 directory, 0600 database and key). Avatars are **unencrypted**, processed public pictures, not originals. Startup removes unreferenced generated PNGs.
 
-Any persistence failure makes the server fail closed and return unavailable responses until restarted. It does not publish the candidate state. If an atomic replacement succeeded but directory syncing failed, disk may contain the new state; restart reloads disk and persisted request receipts resolve uncertain actions. Fix the storage issue before restarting, then retry the **same** request identifier and payload.
+Any persistence failure makes the server fail closed and return unavailable responses until restarted. It does not publish the candidate state. Fix the storage issue before restarting, then retry the **same** request identifier and payload so persisted receipts can resolve uncertain actions.
 
 ## API overview
 

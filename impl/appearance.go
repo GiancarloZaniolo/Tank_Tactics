@@ -142,7 +142,7 @@ func (a *App) editor(w http.ResponseWriter, r *http.Request, code string) *Tank 
 }
 
 func (a *App) saveAppearance(w http.ResponseWriter, code string, p *Tank, next Appearance) {
-	if err := a.update(func(d *Database) error {
+	if err := a.update("", []string{code}, func(d *Database) error {
 		d.Matches[code].player(p.ID).Appearance = next
 		return nil
 	}); err != nil {

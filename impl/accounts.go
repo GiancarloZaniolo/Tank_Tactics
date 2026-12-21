@@ -190,7 +190,7 @@ func (a *App) authenticate(kind string) http.HandlerFunc {
 		}
 		var token string
 		var codes []string
-		err := a.update(func(d *Database) error {
+		err := a.update(key, nil, func(d *Database) error {
 			if kind == "register" {
 				d.Users[key] = &User{Username: q.Username, Salt: salt, Hash: hash, Matches: make(map[string]string)}
 			}
@@ -283,7 +283,7 @@ func (a *App) endSessions(w http.ResponseWriter, r *http.Request, id string) {
 		apiError(w, 401, "Sign in to continue.")
 		return
 	}
-	if err := a.update(func(d *Database) error { removeSessions(d, u.key(), id); return nil }); err != nil {
+	if err := a.update("", nil, func(d *Database) error { removeSessions(d, u.key(), id); return nil }); err != nil {
 		apiError(w, 503, "Could not update sessions.")
 		return
 	}

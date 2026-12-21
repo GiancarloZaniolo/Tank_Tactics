@@ -8,12 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -43,9 +42,9 @@ type Database struct {
 	Users    map[string]*User   `json:"users"`
 }
 
-type SnapshotStore interface {
-	Load(context.Context) ([]byte, error)
-	Save(context.Context, []byte) error
+type StateStore interface {
+	Load(context.Context) (Database, error)
+	Save(context.Context, Database, Database) error
 }
 
 type App struct {
@@ -57,7 +56,7 @@ type App struct {
 	limits        map[string]attempts
 	mu            sync.Mutex
 	db            Database
-	store         SnapshotStore
+	store         StateStore
 	now           func() time.Time
 	secureCookies bool
 	debugNextDay  bool
@@ -67,40 +66,50 @@ type App struct {
 
 const databaseVersion = 3
 
-func newApp(store SnapshotStore, secure bool) (*App, error) {
+func emptyDatabase() Database {
+	return Database{Version: databaseVersion, Matches: map[string]*Match{}, Sessions: map[string]Session{}, Users: map[string]*User{}}
+}
+
+func newApp(store StateStore, secure bool) (*App, error) {
 	a := &App{store: store, now: time.Now, secureCookies: secure, authSlots: make(chan struct{}, 2), imageSlots: make(chan struct{}, 1), limits: make(map[string]attempts),
-		streams: make(map[chan struct{}]string), reschedule: make(chan struct{}, 1),
-		db: Database{Version: databaseVersion, Matches: map[string]*Match{}, Sessions: map[string]Session{}, Users: map[string]*User{}}}
-	data, err := store.Load(context.Background())
-	if errors.Is(err, os.ErrNotExist) {
-		return a, nil
-	}
+		streams: make(map[chan struct{}]string), reschedule: make(chan struct{}, 1)}
+	loaded, err := store.Load(context.Background())
 	if err != nil {
 		return nil, err
 	}
+	if err := prepareDatabase(loaded); err != nil {
+		return nil, err
+	}
+	a.db = loaded
+	return a, nil
+}
+
+func decodeStrict(data []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var loaded Database
-	if err := dec.Decode(&loaded); err != nil {
-		return nil, fmt.Errorf("decode game state: %w", err)
+	if err := dec.Decode(dst); err != nil {
+		return err
 	}
 	if dec.Decode(new(any)) != io.EOF {
-		return nil, errors.New("trailing game state data")
+		return errors.New("trailing game state data")
 	}
+	return nil
+}
+
+func prepareDatabase(loaded Database) error {
 	if err := validateDatabase(loaded); err != nil {
-		return nil, err
+		return err
 	}
 	for _, m := range loaded.Matches {
 		for _, p := range m.Players {
 			if p.Appearance == (Appearance{}) {
 				p.Appearance = defaultAppearance(m.Players)
 			} else if !p.Appearance.valid() {
-				return nil, errors.New("invalid player appearance")
+				return errors.New("invalid player appearance")
 			}
 		}
 	}
-	a.db = loaded
-	return a, nil
+	return nil
 }
 
 func validateDatabase(d Database) error {
@@ -162,30 +171,37 @@ func validateDatabase(d Database) error {
 	return validateAccounts(d)
 }
 
-// update publishes a cloned state only after encrypted persistence succeeds.
-// All callers hold mu. No plaintext snapshot or audit is exposed to HTTP.
-func (a *App) update(fn func(*Database) error) error {
+// Callers hold mu. Only the named existing user and matches may be mutated;
+// new records, deletions and value-type session changes are safe on the map copies.
+func (a *App) update(user string, codes []string, fn func(*Database) error) error {
 	if a.unavailable {
 		return errors.New("storage unavailable")
 	}
-	data, err := json.Marshal(a.db)
-	if err != nil {
-		return err
+	next := Database{Version: a.db.Version, Users: maps.Clone(a.db.Users), Matches: maps.Clone(a.db.Matches), Sessions: maps.Clone(a.db.Sessions)}
+	if u := next.Users[user]; u != nil {
+		copy := *u
+		copy.Codes = maps.Clone(u.Codes)
+		copy.Matches = maps.Clone(u.Matches)
+		copy.Hash = bytes.Clone(u.Hash)
+		next.Users[user] = &copy
 	}
-	var next Database
-	if err = json.Unmarshal(data, &next); err != nil {
-		return err
+	for _, code := range codes {
+		data, err := json.Marshal(a.db.Matches[code])
+		if err != nil {
+			return err
+		}
+		var m Match
+		if err := json.Unmarshal(data, &m); err != nil {
+			return err
+		}
+		next.Matches[code] = &m
 	}
-	if err = fn(&next); err != nil {
-		return err
-	}
-	data, err = json.Marshal(next)
-	if err != nil {
+	if err := fn(&next); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err = a.store.Save(ctx, data); err != nil {
+	if err := a.store.Save(ctx, a.db, next); err != nil {
 		a.unavailable = true
 		a.notify(nil)
 		return errors.New("encrypted storage write failed; restart required")
@@ -196,20 +212,24 @@ func (a *App) update(fn func(*Database) error) error {
 	return nil
 }
 
-func (a *App) tickAt(now time.Time) error {
-	due := false
-	for _, m := range a.db.Matches {
-		if m.boundaryDue(now) {
-			due = true
-			break
+func (a *App) dueMatches(now time.Time, include string) []string {
+	var codes []string
+	for code, m := range a.db.Matches {
+		if code == include || m.boundaryDue(now) {
+			codes = append(codes, code)
 		}
 	}
-	if !due {
+	return codes
+}
+
+func (a *App) tickAt(now time.Time) error {
+	codes := a.dueMatches(now, "")
+	if len(codes) == 0 {
 		return nil
 	}
-	return a.update(func(d *Database) error {
-		for _, m := range d.Matches {
-			m.advance(now)
+	return a.update("", codes, func(d *Database) error {
+		for _, code := range codes {
+			d.Matches[code].advance(now)
 		}
 		return nil
 	})
@@ -458,7 +478,7 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id Identity
-	err := a.update(func(d *Database) error {
+	err := a.update(u.key(), nil, func(d *Database) error {
 		code := strings.ToUpper(randomID(6))
 		for d.Matches[code] != nil {
 			code = strings.ToUpper(randomID(6))
@@ -520,7 +540,7 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id := Identity{Code: q.Code, PlayerID: randomID(16)}
-	err := a.update(func(d *Database) error {
+	err := a.update(u.key(), []string{q.Code}, func(d *Database) error {
 		m := d.Matches[q.Code]
 		m.Players = append(m.Players, &Tank{ID: id.PlayerID, Name: name, Alive: true, AP: "0", Appearance: defaultAppearance(m.Players)})
 		emit(&m.PublicEvents, name+" joined the lobby.", a.now())
@@ -538,7 +558,7 @@ func (a *App) logout(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if c, err := r.Cookie("tt_session"); err == nil {
-		if err = a.update(func(d *Database) error { delete(d.Sessions, digest(c.Value)); return nil }); err != nil {
+		if err = a.update("", nil, func(d *Database) error { delete(d.Sessions, digest(c.Value)); return nil }); err != nil {
 			apiError(w, 503, "Unable to persist logout.")
 			return
 		}
@@ -578,10 +598,11 @@ func (a *App) action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var result Result
-	err := a.update(func(d *Database) error {
-		now := a.now()
-		for _, m := range d.Matches {
-			m.advance(now)
+	now := a.now()
+	codes := a.dueMatches(now, q.Code)
+	err := a.update("", codes, func(d *Database) error {
+		for _, code := range codes {
+			d.Matches[code].advance(now)
 		}
 		result = d.Matches[q.Code].act(id.PlayerID, q, now)
 		return nil
@@ -619,7 +640,11 @@ func (a *App) manage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var result Result
-	err := a.update(func(d *Database) error {
+	user := ""
+	if q.Kind == "leave" {
+		user = u.key()
+	}
+	err := a.update(user, []string{q.Code}, func(d *Database) error {
 		m := d.Matches[q.Code]
 		now := a.now()
 		m.advance(now)
